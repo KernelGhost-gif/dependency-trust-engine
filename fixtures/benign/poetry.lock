@@ -1,0 +1,18 @@
+[[package]]
+name = "requests"
+version = "2.32.3"
+optional = false
+python-versions = ">=3.8"
+groups = ["main"]
+files = [{file = "requests.whl", hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+
+[package.dependencies]
+urllib3 = ">=1.21.1"
+
+[[package]]
+name = "urllib3"
+version = "2.2.2"
+optional = false
+python-versions = ">=3.8"
+groups = ["main"]
+files = [{file = "urllib3.whl", hash = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]

@@ -1,0 +1,5 @@
+{
+  "name": "synthetic-risk-fixture",
+  "version": "1.0.0",
+  "dependencies": {"danger-pkg": "1.1.0"}
+}

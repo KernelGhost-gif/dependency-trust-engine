@@ -1,0 +1,14 @@
+{
+  "vulns": [
+    {
+      "id": "GHSA-TEST-0000-0000",
+      "summary": "Synthetic test advisory for fixture only",
+      "aliases": ["CVE-2099-0001"],
+      "severity": [{"type": "CVSS_V3", "score": "8.1"}],
+      "affected": [{
+        "package": {"ecosystem": "npm", "name": "danger-pkg"},
+        "ranges": [{"type": "SEMVER", "events": [{"introduced": "1.0.0"}, {"fixed": "2.0.0"}]}]
+      }]
+    }
+  ]
+}

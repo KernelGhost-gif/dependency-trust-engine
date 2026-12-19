@@ -1,0 +1,2 @@
+requests==2.32.3 --hash=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+urllib3>=2.0,<3

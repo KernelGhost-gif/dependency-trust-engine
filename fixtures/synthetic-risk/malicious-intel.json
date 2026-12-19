@@ -1,0 +1,13 @@
+{
+  "packages": [
+    {
+      "ecosystem": "npm",
+      "name": "danger-pkg",
+      "versions": ["1.1.0"],
+      "source": "Synthetic fixture threat feed",
+      "confidence": "medium",
+      "severity": "high",
+      "evidence": "Synthetic match used only to test user-supplied intelligence handling."
+    }
+  ]
+}

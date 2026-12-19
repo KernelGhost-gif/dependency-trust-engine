@@ -1,0 +1,4 @@
+[project]
+name = "python-fixture"
+version = "1.0.0"
+dependencies = ["requests>=2.0"]

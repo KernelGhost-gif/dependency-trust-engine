@@ -1,0 +1,8 @@
+version = 1
+block = ["integrity_mismatch", "malicious_intel", "unpinned_git"]
+
+[thresholds]
+fail_on_vulnerability = ["critical", "high"]
+max_trust_risk_score = 70
+
+# The block list above is intentionally top-level.
