@@ -67,6 +67,8 @@ jobs:
                   target.relative_to(root)
               for member in members:
                   rel = PurePosixPath(member.name)
+                  if rel.as_posix() == ".github/workflows/ci.yml":
+                      continue
                   target = root / Path(*rel.parts)
                   if member.isdir():
                       target.mkdir(parents=True, exist_ok=True)
@@ -80,7 +82,6 @@ jobs:
                   target.chmod(member.mode & 0o755)
 
           shutil.rmtree(parts)
-          (root / ".github/workflows/bootstrap.yml").unlink()
           if subprocess.check_output(
               ["git", "rev-parse", "HEAD:LICENSE"], text=True
           ).strip() != expected_license:
@@ -110,6 +111,8 @@ jobs:
       - name: Commit implementation directly to main
         run: |
           test "$(git rev-parse HEAD:LICENSE)" = "f288702d2fa16d3cdf0035b15a9fcbc552cd88e7"
+          find . -type d -name __pycache__ -prune -exec rm -rf {} +
+          find . -type f -name '*.py[co]' -delete
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
