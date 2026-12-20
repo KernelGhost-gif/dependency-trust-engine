@@ -3,7 +3,66 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from hashlib import sha256
+import re
 from typing import Any
+from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit, urlencode
+
+_SECRET_QUERY_KEYS = {
+    "access_token", "api_key", "apikey", "auth", "authorization",
+    "credential", "credentials", "key", "password", "secret", "signature",
+    "sig", "token", "x_amz_credential", "x_amz_signature",
+    "x_amz_security_token", "x_goog_credential", "x_goog_signature",
+    "private_token", "deploy_token", "auth_token", "client_secret",
+    "client_assertion", "session", "session_id", "sessionid", "jwt",
+}
+
+
+def redact_url(value: str) -> str:
+    """Remove URL userinfo and well-known secret query parameters."""
+    try:
+        parsed = urlsplit(value)
+        if not parsed.scheme or not parsed.netloc:
+            return value
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        try:
+            port = parsed.port
+        except ValueError:
+            return "<invalid-url>"
+        netloc = host + (f":{port}" if port is not None else "")
+        query = []
+        for key, item in parse_qsl(parsed.query, keep_blank_values=True):
+            normalized = re.sub(r"[-.]", "_", key).lower()
+            query.append((key, "<redacted>" if normalized in _SECRET_QUERY_KEYS else item))
+        return urlunsplit((parsed.scheme, netloc, parsed.path, urlencode(query), parsed.fragment))
+    except (TypeError, ValueError):
+        return "<invalid-url>"
+
+
+_URL_RE = re.compile(r"(?:git\+)?(?:https?|ssh)://[^\s<>\"'\x60]+")
+
+
+def redact_text(value: str) -> str:
+    """Redact credential-bearing URLs embedded in free text."""
+    def replace(match):
+        token = match.group(0)
+        suffix = ""
+        while token and token[-1] in ".,;)]}":
+            suffix = token[-1] + suffix
+            token = token[:-1]
+        return redact_url(token) + suffix
+    return _URL_RE.sub(replace, str(value))
+
+
+def _redact_nested(value):
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, list):
+        return [_redact_nested(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _redact_nested(item) for key, item in value.items()}
+    return value
 
 
 def stable_id(ecosystem: str, name: str, version: str, source: str = "") -> str:
@@ -36,14 +95,19 @@ class Dependency:
 
     @property
     def purl(self) -> str:
-        ecosystem = {"npm": "npm", "cargo": "cargo", "PyPI": "pypi"}.get(self.ecosystem, self.ecosystem.lower())
-        name = self.name
-        if ecosystem == "npm" and name.startswith("@"):
-            name = "%40" + name[1:].replace("/", "/", 1)
-        return f"pkg:{ecosystem}/{name}@{self.version}"
+        ecosystem = {"npm": "npm", "cargo": "cargo", "PyPI": "pypi"}.get(
+            self.ecosystem, self.ecosystem.lower()
+        )
+        name = quote(self.name, safe="/._-~")
+        version = quote(self.version, safe="._-~")
+        return f"pkg:{ecosystem}/{name}@{version}"
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
+        result["source"] = redact_text(self.source)
+        result["registry"] = redact_text(self.registry)
+        result["resolved"] = redact_text(self.resolved)
+        result["metadata"] = _redact_nested(result["metadata"])
         result["id"] = self.id
         result["purl"] = self.purl
         return result
@@ -73,7 +137,10 @@ class Evidence:
     score: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        result = asdict(self)
+        for key in ("title", "detail", "source", "recommendation"):
+            result[key] = redact_text(result[key])
+        return result
 
 
 @dataclass(slots=True)
@@ -128,8 +195,8 @@ class ScanResult:
             "schema": "https://kernelghost-gif.github.io/dependency-trust-engine/schema/scan-v1.json",
             "tool": {"name": "Dependency Trust Engine", "version": "0.1.0"},
             "generated_at": self.generated_at,
-            "root": self.root,
-            "root_name": self.root_name,
+            "root": redact_text(self.root),
+            "root_name": redact_text(self.root_name),
             "online": self.online,
             "ecosystems": self.ecosystems,
             "adapters": self.adapters,
@@ -146,5 +213,5 @@ class ScanResult:
             "edges": [e.to_dict() for e in self.edges],
             "evidence": [e.to_dict() for e in self.evidence],
             "risk_scores": self.risk_scores,
-            "warnings": self.warnings,
+            "warnings": [redact_text(warning) for warning in self.warnings],
         }

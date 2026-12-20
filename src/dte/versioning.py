@@ -1,7 +1,7 @@
-"""Small, dependency-free version/range helpers.
+"""Conservative ecosystem version matching.
 
-This deliberately supports common npm semver and Python/Cargo comparator forms; it
-fails closed (unknown range => no positive match) instead of guessing.
+Only implemented range forms are evaluated. Unsupported syntax returns False;
+it is never guessed to be a match.
 """
 from __future__ import annotations
 
@@ -11,25 +11,51 @@ from functools import total_ordering
 
 @total_ordering
 class Version:
+    """A small SemVer/PEP-440-like comparator for common registry versions."""
+
+    _pattern = re.compile(
+        r"^(?:(\d+)!)?[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)$"
+    )
+
     def __init__(self, value: str):
-        self.raw = str(value).strip().lstrip("vV")
-        match = re.match(r"^(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)$", self.raw)
+        self.raw = str(value).strip()
+        match = self._pattern.fullmatch(self.raw)
         if not match:
             raise ValueError(f"unsupported version: {value}")
-        self.major, self.minor, self.patch = (int(match.group(i) or 0) for i in (1, 2, 3))
-        tail = match.group(4) or ""
-        self.prerelease = ""
-        self.build = ""
-        if "+" in tail:
-            tail, self.build = tail.split("+", 1)
-        if tail.startswith("-"):
-            self.prerelease = tail[1:]
-        elif tail:
-            # PEP 440 suffixes such as .post1 or .rc1 are retained as a prerelease.
-            self.prerelease = tail.lstrip(".-")
+        self.epoch = int(match.group(1) or 0)
+        self.major, self.minor, self.patch = (
+            int(match.group(i) or 0) for i in (2, 3, 4)
+        )
+        tail = match.group(5) or ""
+        tail = tail.split("+", 1)[0]
+        suffix = tail.lstrip(".-").lower()
+        self.phase = 0
+        self.prerelease: tuple[tuple[int, object], ...] = ()
+        self.post = 0
+        if suffix:
+            post = re.fullmatch(r"(?:post|rev|r)[.-]?(\d*)", suffix)
+            dev = re.fullmatch(r"dev[.-]?(\d*)", suffix)
+            if post:
+                self.phase = 1
+                self.post = int(post.group(1) or 0)
+            elif dev:
+                self.phase = -2
+                self.prerelease = ((0, int(dev.group(1) or 0)),)
+            else:
+                self.phase = -1
+                parts = re.findall(r"[0-9]+|[a-z]+", suffix)
+                if not parts:
+                    raise ValueError(f"unsupported version suffix: {value}")
+                self.prerelease = tuple(
+                    (0, int(part)) if part.isdigit() else (1, part)
+                    for part in parts
+                )
 
     def _key(self):
-        return self.major, self.minor, self.patch, (1, "") if not self.prerelease else (0, self.prerelease.lower())
+        return (
+            self.epoch, self.major, self.minor, self.patch,
+            self.phase, self.prerelease, self.post,
+        )
 
     def __eq__(self, other):
         try:
@@ -47,109 +73,195 @@ class Version:
 def _compare(version: str, op: str, target: str) -> bool:
     try:
         left, right = Version(version), Version(target)
-    except ValueError:
+    except (ValueError, TypeError):
         return False
-    return {"=": left == right, "==": left == right, "===": left.raw == right.raw,
-            ">": left > right, ">=": left >= right, "<": left < right,
-            "<=": left <= right, "!=": left != right}[op]
+    if op == "===":
+        return left.raw == right.raw
+    return {
+        "=": left == right,
+        "==": left == right,
+        "!=": left != right,
+        ">": left > right,
+        ">=": left >= right,
+        "<": left < right,
+        "<=": left <= right,
+    }[op]
 
 
-def version_satisfies(version: str, specifier: str, ecosystem: str = "npm") -> bool:
-    """Evaluate a conservative subset of npm semver and PEP 440/Cargo ranges."""
-    spec = (specifier or "*").strip()
-    if not spec or spec in {"*", "x", "X", "latest"}:
-        return True
-    # OSV events and registry selectors can use OR-separated alternatives.
-    alternatives = [part.strip() for part in re.split(r"\s*\|\|\s*", spec)]
-    for alt in alternatives:
-        if not alt:
-            continue
-        if alt.startswith("workspace:"):
-            alt = alt.split(":", 1)[1]
-        if alt.startswith("npm:"):
-            alt = alt.split(":", 1)[1]
-        if alt.startswith("git+") or alt.startswith("https:") or alt.startswith("http:"):
-            continue
-        # PEP 440 comma-separated comparators.
-        parts = [p.strip() for p in alt.split(",") if p.strip()]
-        if len(parts) > 1 or re.match(r"^(===|==|!=|>=|<=|>|<)\s*", alt):
-            ok = True
-            for part in parts:
-                m = re.match(r"^(===|==|!=|>=|<=|>|<)\s*([0-9][0-9A-Za-z.+_-]*)$", part)
-                if not m or not _compare(version, m.group(1), m.group(2)):
-                    ok = False
-                    break
-            if ok:
-                return True
-            continue
-        # npm caret/tilde/wildcards.
-        m = re.match(r"^(\^|~|~>)\s*(\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.-]+)?)$", alt)
-        if m:
-            try:
-                base = Version(m.group(2)); current = Version(version)
-                if current < base:
-                    continue
-                if m.group(1) == "^":
-                    upper = Version(f"{base.major + 1}.0.0" if base.major else (f"0.{base.minor + 1}.0" if base.minor else f"0.0.{base.patch + 1}"))
-                else:
-                    upper = Version(f"{base.major}.{base.minor + 1}.0")
-                if current < upper:
-                    return True
-            except ValueError:
-                pass
-            continue
-        wildcard = re.match(r"^(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?$", alt)
-        if wildcard and any((wildcard.group(i) or "").lower() in {"x", "*"} for i in (2, 3)):
-            vals = [wildcard.group(i) for i in (1, 2, 3)]
-            current = version.split("-")[0].split("+")[0].split(".")
-            if current and current[0] == vals[0] and (vals[1] in (None, "x", "X", "*") or len(current) > 1 and current[1] == vals[1]) and (vals[2] in (None, "x", "X", "*") or len(current) > 2 and current[2] == vals[2]):
-                return True
-            continue
-        # Bare exact release is the most common lockfile/OSV version form.
-        if _compare(version, "==", alt):
-            return True
-    return False
+def _upper_for_caret(base: Version) -> Version:
+    if base.major:
+        return Version(f"{base.major + 1}.0.0")
+    if base.minor:
+        return Version(f"0.{base.minor + 1}.0")
+    return Version(f"0.0.{base.patch + 1}")
 
 
-def osv_range_matches(version: str, affected: dict, ecosystem: str) -> bool:
-    """Match OSV explicit versions or any introduced/fixed event interval."""
-    if version in (affected.get("versions") or []):
-        return True
+def _upper_for_tilde(version_text: str, operator: str) -> Version:
+    base = Version(version_text)
+    parts = version_text.lstrip("vV").split("+", 1)[0].split("-", 1)[0].split(".")
+    precision = len(parts)
+    if operator == "~=" and precision <= 2:
+        return Version(f"{base.major + 1}.0.0")
+    if operator == "~>" and precision <= 2:
+        return Version(f"{base.major + 1}.0.0")
+    if precision <= 1:
+        return Version(f"{base.major + 1}.0.0")
+    return Version(f"{base.major}.{base.minor + 1}.0")
+
+
+def _partial_wildcard_matches(version: str, spec: str) -> bool | None:
+    match = re.fullmatch(
+        r"[vV]?(\d+)(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?",
+        spec,
+    )
+    if not match:
+        return None
+    values = [match.group(i) for i in (1, 2, 3)]
+    has_wildcard = any(v is None or v.lower() in {"x", "*"} for v in values[1:])
+    if not has_wildcard:
+        return None
     try:
         current = Version(version)
     except ValueError:
         return False
-    for version_range in affected.get("ranges") or []:
-        range_type = str(version_range.get("type", "")).upper()
+    if current.major != int(values[0]):
+        return False
+    if values[1] is not None and values[1].lower() not in {"x", "*"}:
+        if current.minor != int(values[1]):
+            return False
+        if values[2] is not None and values[2].lower() not in {"x", "*"}:
+            return current.patch == int(values[2])
+    return True
+
+
+def _comparison_set_matches(version: str, expression: str) -> bool:
+    tokens = [x for x in re.split(r"\s*,\s*|\s+", expression.strip()) if x]
+    if not tokens:
+        return False
+    for token in tokens:
+        if token in {"*", "x", "X"}:
+            continue
+        match = re.fullmatch(r"(===|==|!=|>=|<=|>|<|=)\s*([^\s,]+)", token)
+        if not match:
+            return False
+        operator, target = match.groups()
+        prefix_match = re.fullmatch(r"(\d+(?:\.\d+)*)\.\*", target)
+        if prefix_match and operator in {"==", "!="}:
+            try:
+                current = Version(version)
+            except ValueError:
+                return False
+            prefix = tuple(int(x) for x in prefix_match.group(1).split("."))
+            current_parts = (current.major, current.minor, current.patch)[:len(prefix)]
+            matches = current_parts == prefix
+            if matches == (operator == "!="):
+                return False
+            continue
+        if not _compare(version, operator, target):
+            return False
+    return True
+
+
+def _alternative_matches(version: str, alt: str, ecosystem: str) -> bool:
+    alt = alt.strip()
+    if not alt:
+        return False
+    for prefix in ("workspace:", "npm:"):
+        if alt.startswith(prefix):
+            alt = alt[len(prefix):].strip()
+    if alt.startswith(("git+", "git://", "http:", "https:", "file:", "path:")):
+        return False
+    if alt in {"*", "x", "X"}:
+        return True
+    if alt == "latest":
+        return False
+
+    hyphen = re.fullmatch(r"\s*([^\s]+)\s+-\s+([^\s]+)\s*", alt)
+    if hyphen:
+        return _compare(version, ">=", hyphen.group(1)) and _compare(version, "<=", hyphen.group(2))
+
+    if re.search(r"(?:^|[\s,])(===|==|!=|>=|<=|>|<|=)", alt):
+        return _comparison_set_matches(version, alt)
+
+    compatible = re.fullmatch(r"(\^|~|~>|~=)\s*(\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.-]+)?)", alt)
+    if compatible:
+        operator, base_text = compatible.groups()
+        try:
+            base = Version(base_text)
+            current = Version(version)
+            upper = _upper_for_caret(base) if operator == "^" else _upper_for_tilde(base_text, operator)
+            return current >= base and current < upper
+        except ValueError:
+            return False
+
+    wildcard = _partial_wildcard_matches(version, alt)
+    if wildcard is not None:
+        return wildcard
+    if ecosystem.lower() == "npm" and re.fullmatch(r"[vV]?\d+(?:\.\d+)?", alt):
+        expanded = alt + (".x" if alt.count(".") == 1 else ".x.x")
+        return _partial_wildcard_matches(version, expanded) is True
+    return _compare(version, "==", alt)
+
+
+def version_satisfies(version: str, specifier: str, ecosystem: str = "npm") -> bool:
+    """Evaluate common npm semver and Python/Cargo comparator forms."""
+    spec = (specifier or "*").strip()
+    if not spec:
+        return True
+    alternatives = [part.strip() for part in re.split(r"\s*\|\|\s*", spec)]
+    return any(_alternative_matches(version, alt, ecosystem) for alt in alternatives)
+
+
+def osv_range_matches(version: str, affected: dict, ecosystem: str) -> bool:
+    """Match OSV explicit versions or introduced/fixed event intervals."""
+    if not isinstance(affected, dict):
+        return False
+    explicit = affected.get("versions") or []
+    if isinstance(explicit, list) and version in explicit:
+        return True
+    ranges = affected.get("ranges") or []
+    if not isinstance(ranges, list):
+        return False
+    try:
+        current = Version(version)
+    except (ValueError, TypeError):
+        return False
+    for version_range in ranges:
+        if not isinstance(version_range, dict):
+            continue
+        if str(version_range.get("type", "")).upper() == "GIT":
+            continue
         events = version_range.get("events") or []
+        if not isinstance(events, list):
+            continue
         active = False
         for event in events:
-            if "introduced" in event:
-                boundary = event["introduced"]
+            if not isinstance(event, dict) or len(event) != 1:
+                return False
+            key, boundary = next(iter(event.items()))
+            if not isinstance(boundary, str):
+                return False
+            if key == "introduced":
                 if boundary == "0":
                     active = True
                 else:
-                    try: active = current >= Version(boundary)
-                    except ValueError: active = False
-            elif "fixed" in event:
-                boundary = event["fixed"]
+                    try:
+                        active = current >= Version(boundary)
+                    except ValueError:
+                        active = False
+            elif key in {"fixed", "last_affected", "limit"}:
                 try:
-                    if active and current < Version(boundary): return True
-                except ValueError: pass
+                    cutoff = Version(boundary)
+                except ValueError:
+                    active = False
+                    continue
+                if active and (
+                    current < cutoff if key in {"fixed", "limit"} else current <= cutoff
+                ):
+                    return True
                 active = False
-            elif "last_affected" in event:
-                boundary = event["last_affected"]
-                try:
-                    if active and current <= Version(boundary): return True
-                except ValueError: pass
-                active = False
-            elif "limit" in event:
-                boundary = event["limit"]
-                try:
-                    if active and current < Version(boundary): return True
-                except ValueError: pass
+            else:
                 active = False
         if active:
-            # A range with an introduced event and no closing event has no upper bound.
-            if range_type != "GIT": return True
+            return True
     return False

@@ -52,7 +52,7 @@ dte scan . --online
 dte audit . --online --registry-intel
 ```
 
-The OSV endpoint is `https://api.osv.dev/v1/querybatch`. npm release metadata is read from `https://registry.npmjs.org/`; PyPI metadata is read from `https://pypi.org/pypi/`. Responses are size-limited, parsed as JSON, checked for expected response shapes, and cached with atomic file replacement. Only HTTPS destinations and HTTPS redirects are accepted. Failed online lookups are reported as warnings; a network failure is not interpreted as a clean result.
+The OSV endpoint is `https://api.osv.dev/v1/querybatch`. npm release metadata is read from `https://registry.npmjs.org/`; PyPI metadata is read from `https://pypi.org/pypi/`. Responses are size-limited, parsed as JSON, checked for expected response shapes, and cached with atomic file replacement. Online queries are restricted to the official OSV, npm, and PyPI HTTPS hosts; redirects must remain on the same HTTPS host. Credential-bearing URL userinfo and common secret query parameters are redacted from machine and human output. Failed online lookups are reported as warnings; a network failure is not interpreted as a clean result.
 
 Default cache location: `~/.cache/dte`. Override with `--cache-dir`. Cache entries expire after seven days; invalid or oversized entries are ignored with a warning. Cache file reads refuse symlinks, cache namespaces are validated, and newly written cache files use owner-only permissions.
 
@@ -64,7 +64,7 @@ An offline OSV export may be supplied as an object with a `vulns` array or as an
 dte scan . --advisories ./osv-export.json
 ```
 
-DTE matches package ecosystem, name, resolved version, explicit affected versions, and OSV introduced/fixed/last-affected/limit ranges. Fixed versions and affected ranges are included in vulnerability evidence when the advisory supplies them. References containing exploit/PoC indicators are surfaced as unvalidated exploit-related references, not as proof that exploitation occurred.
+DTE matches package ecosystem, normalized package name, resolved version, explicit affected versions, and OSV introduced/fixed/last-affected/limit ranges. Duplicate identical advisory IDs are collapsed; conflicting duplicate IDs are rejected. Fixed versions and affected ranges are included in vulnerability evidence when the advisory supplies them. References containing exploit/PoC indicators are surfaced as unvalidated exploit-related references, not as proof that exploitation occurred.
 
 ### Local malicious-package intelligence
 
@@ -83,6 +83,7 @@ Schema:
       "ecosystem": "npm",
       "name": "example-package",
       "versions": ["1.2.3"],
+      "ranges": [">=1.2.0,<1.3.0"],
       "source": "Internal incident feed / ticket URL",
       "confidence": "medium",
       "severity": "high",
@@ -92,7 +93,7 @@ Schema:
 }
 ```
 
-`versions` is optional; omitting it matches all versions of that exact package and ecosystem. A match is reported as a threat-intelligence match with the supplied source and evidence. DTE does not independently validate feed provenance and does not convert a match into an unqualified claim that the package is malicious.
+`versions` and `ranges` are optional. `versions` selects exact resolved versions; `ranges` accepts DTE's conservative common version-specifier subset. Omitting both matches all versions of that exact package and ecosystem. PyPI names use PEP 503 normalization. A match is reported as a threat-intelligence match with the supplied source and evidence. DTE does not independently validate feed provenance and does not convert a match into an unqualified claim that the package is malicious.
 
 ### Byte-level artifact verification
 
@@ -147,7 +148,7 @@ dte report [path] [--format human|json|sarif|inventory|markdown]
 dte inventory [path]
 ```
 
-`dte diff` reports added/removed packages, version changes (including large major-version jumps), and same-name/same-version source changes. It does not assume that a version jump or registry change is malicious; both are review signals.
+`dte diff` reports added/removed packages, version changes (including large major-version jumps), same-name/same-version source changes, integrity-hash changes, and direct/dev/optional/depth relationship changes. It does not assume that a version jump, hash change, relationship change, or registry change is malicious; each is a review signal.
 
 JSON scan output includes the dependency inventory, edges, evidence, warnings, and per-package trust scores. SARIF is intended for code-scanning ingestion. `inventory` emits CycloneDX 1.5 JSON including component relationships, hashes when recorded, and known OSV vulnerability records.
 
@@ -185,7 +186,7 @@ PYTHONPATH=src python -m dte scan fixtures/benign --format json
 PYTHONPATH=src python -m dte scan fixtures/synthetic-risk --advisories fixtures/synthetic-risk/osv.json
 ```
 
-The tests include benign and synthetic-risk projects, version-range boundaries, direct/transitive relationships, npm/pnpm/Yarn/Cargo/Poetry parsing, artifact hash mismatches, offline network isolation, malicious-intel handling, source changes, malformed inputs, false-positive controls, and a 10,000-node graph traversal. CI runs on Python 3.11–3.13 without installing target-project dependencies.
+The tests include 117 generated version/OSV range and precedence vectors plus targeted policy, cache, URL-redaction, registry, artifact-symlink, PURL, CycloneDX, SARIF, CLI, and cross-release diff regressions. They also cover benign and synthetic-risk projects, direct/transitive relationships, npm/pnpm/Yarn/Cargo/Poetry parsing, artifact hash mismatches, offline network isolation, false-positive controls, malformed inputs, and a 10,000-node graph traversal. See [Assurance Matrix](docs/ASSURANCE.md). CI runs on Python 3.11–3.13 without installing target-project dependencies.
 
 ## License
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 from pathlib import Path
 from typing import Protocol
@@ -35,14 +36,28 @@ def resolve_project_file(root: Path, path: Path | str) -> Path:
 
 
 def read_text(path: Path) -> str:
+    fd = None
     try:
-        with path.open("rb") as stream:
+        if stat.S_ISLNK(os.lstat(path).st_mode):
+            raise ValueError(f"{path.name} must not be a symbolic link")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"{path.name} is not a regular file")
+        with os.fdopen(fd, "rb") as stream:
+            fd = None
             raw = stream.read(MAX_INPUT_BYTES + 1)
         if len(raw) > MAX_INPUT_BYTES:
             raise ValueError(f"{path.name} exceeds the {MAX_INPUT_BYTES}-byte input limit")
         return raw.decode("utf-8-sig", errors="strict")
     except UnicodeDecodeError as exc:
         raise ValueError(f"{path.name} is not valid UTF-8") from exc
+    except OSError as exc:
+        raise ValueError(f"cannot safely read {path.name}: {exc}") from exc
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def read_project_text(root: Path, path: Path | str) -> str:

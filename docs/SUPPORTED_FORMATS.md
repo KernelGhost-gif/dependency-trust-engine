@@ -22,7 +22,7 @@ Poetry `poetry.lock` TOML package tables and dependency tables are parsed and jo
 
 ## Version matching
 
-The current matcher supports exact versions, npm `^`/`~` ranges, wildcard major/minor selectors, and common `<`, `<=`, `>`, `>=`, `==`, `!=` comma-separated comparator sets used by requirements/Cargo/OSV events. Unsupported or ambiguous range syntax is not guessed. Registry-specific resolution remains authoritative for the selected lockfile version.
+The current matcher supports exact versions; SemVer-style numeric prerelease ordering; npm caret, tilde, OR, hyphen, partial, and wildcard ranges; PEP 440-style `~=`, comparator sets, and prefix wildcards; and Cargo's default caret handling. OSV introduced/fixed/last-affected/limit intervals are handled independently. Unsupported or ambiguous range syntax is not guessed. This is a conservative built-in subset, not a complete replacement for npm semver or Python packaging's `packaging` library. Registry-specific resolution remains authoritative for the selected lockfile version.
 
 ## Artifact paths
 

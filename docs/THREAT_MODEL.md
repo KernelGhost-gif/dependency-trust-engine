@@ -21,13 +21,17 @@ An attacker may modify a manifest/lockfile, introduce an unpinned Git dependency
 1. **No package execution:** no package manager is invoked; no dependency is installed, built, imported, or executed; lifecycle scripts and setup hooks are not run.
 2. **Bounded file input:** individual project text inputs are capped at 16 MiB. Advisory and threat feeds are capped at 16 MiB. Intelligence responses are capped at 8 MiB and have request timeouts.
 3. **Conservative parsing:** standard-library JSON/TOML readers are used for those formats; pnpm/Yarn use narrow lockfile readers rather than general YAML object construction. Malformed inputs surface as adapter warnings/errors.
-4. **Path confinement:** requirements `-r` includes and artifact files are resolved and checked to remain inside the caller-provided project/artifact directory.
-5. **Project-root confinement:** dependency input files are resolved before reading; symlinks that escape the selected project root and non-regular files are rejected. Requirements includes are also root-confined, cycle-checked, and bounded by depth and file-count limits.\n6. **Strict JSON:** duplicate object keys and NaN/Infinity constants are rejected for manifests and advisory data.\n7. **Explicit network:** offline mode is the default. Network lookups require `--online`; registry metadata requires the additional `--registry-intel` flag. HTTPS redirects to non-HTTPS destinations are refused.
-8. **Validated intelligence:** OSV batch response count and shape are checked; offline feeds require expected structures; malformed cache entries are ignored. Cache writes use a temporary file, flush/fsync, and atomic replacement.
-9. **Evidence, not assertion:** an intelligence match is labeled as such; a custom registry or install script is a review signal; a missing hash is not called tampering; unmaintained status is not inferred from inactivity alone.
-10. **Separated scoring:** vulnerability severity is excluded from the trust-risk score. Scores are documented heuristics and do not claim probability or maliciousness.
-9. **Immutable CI actions:** the workflow pins checkout and Python setup actions to commit SHAs.
-
+4. **Project-root confinement:** dependency files are resolved before reading; symlinks that escape the selected project root and non-regular files are rejected. Requirements includes are root-confined, cycle-checked, and bounded by depth and file-count limits.
+5. **Artifact confinement:** artifact paths are derived from package identity, must resolve under the supplied artifact directory, and are opened without following a final symlink. Hashing is streamed and bounded.
+6. **Strict JSON:** duplicate object keys and NaN/Infinity constants are rejected for manifests, cache entries, and advisory data. OSV records and registry snapshots are shape-validated before use.
+7. **Cache isolation:** cache namespaces are validated, namespace symlinks are refused, entries are opened without following symlinks, reads are size/age bounded, and writes use owner-only permissions plus atomic replacement.
+8. **Explicit network:** offline mode is the default. Network lookups require `--online`; registry metadata requires the additional `--registry-intel` flag. HTTPS requests are restricted to official intelligence hosts and redirects must remain on the same HTTPS host.
+9. **Output redaction:** credential-bearing URL userinfo and common secret query parameters are redacted from reports. Terminal control sequences and untrusted graph labels are escaped.
+10. **Validated intelligence:** OSV batch response count and shape are checked; duplicate identical advisory IDs are collapsed and conflicting duplicate IDs are rejected; malformed cache entries are ignored.
+11. **Evidence, not assertion:** an intelligence match is labeled as such; a custom registry or install script is a review signal; a missing hash is not called tampering; inactivity is not proof of abandonment.
+12. **Separated scoring:** vulnerability severity is excluded from the trust-risk score. Scores are documented heuristics and do not claim probability or maliciousness.
+13. **Immutable CI actions:** workflow actions are pinned to commit SHAs.
+ 
 ## Non-goals and residual risks
 
 - DTE does not verify release signatures, SLSA provenance, Sigstore attestations, reproducible builds, publisher identity, registry account ownership, or binary behavior.

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import os
 import re
+import stat
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,7 +15,7 @@ from typing import Iterable
 from .advisories import (load_malicious_intel, load_osv_database, malicious_matches,
                          match_offline_advisories, query_osv, registry_metadata)
 from .cache import JsonCache
-from .models import Dependency, Edge, Evidence, ParsedProject, ScanResult
+from .models import Dependency, Edge, Evidence, ParsedProject, ScanResult, redact_text
 from .adapters import DEFAULT_ADAPTERS
 from .versioning import version_satisfies
 
@@ -36,6 +38,7 @@ TRUST_POINTS = {
 
 
 def _safe_artifact_path(root: Path, dep: Dependency) -> Path | None:
+    """Derive an artifact path and reject traversal or symlink escapes."""
     if dep.ecosystem == "npm":
         parts = dep.name.split("/") if dep.name.startswith("@") else [dep.name]
         relative = Path("npm", *parts, dep.version + ".tgz")
@@ -43,39 +46,70 @@ def _safe_artifact_path(root: Path, dep: Dependency) -> Path | None:
         relative = Path("cargo", f"{dep.name}-{dep.version}.crate")
     else:
         relative = Path("PyPI", dep.name, dep.version + ".artifact")
-    target = (root / relative).resolve()
-    try: target.relative_to(root.resolve())
-    except ValueError: return None
-    return target
+    try:
+        base = Path(root).expanduser().resolve()
+        candidate = base / relative
+        target = candidate.resolve(strict=False)
+        target.relative_to(base)
+        return target
+    except (OSError, ValueError):
+        return None
+
+
+def _hash_artifact(artifact: Path, algorithm: str) -> bytes | None:
+    """Hash a regular, non-symlink artifact; None means it could not be verified."""
+    fd = None
+    try:
+        if stat.S_ISLNK(os.lstat(artifact).st_mode):
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(artifact, flags)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024 * 1024:
+            return None
+        hasher = hashlib.new(algorithm)
+        total = 0
+        with os.fdopen(fd, "rb") as stream:
+            fd = None
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                total += len(chunk)
+                if total > 1024 * 1024 * 1024:
+                    return None
+                hasher.update(chunk)
+        return hasher.digest()
+    except (OSError, ValueError):
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def _verify_sri(value: str, artifact: Path) -> bool | None:
-    """Stream a local artifact through supported SRI digests; None means unavailable."""
-    if not artifact.is_file(): return None
-    try:
-        if artifact.stat().st_size > 1024 * 1024 * 1024: return False
-        tokens = []
-        for token in (value or "").split():
-            token = token.split("?", 1)[0]
-            if "-" not in token: continue
-            algorithm, digest = token.split("-", 1)
-            if algorithm not in {"sha1", "sha256", "sha384", "sha512"}: continue
-            try: expected = base64.b64decode(digest, validate=True)
-            except ValueError: continue
-            expected_len = {"sha1": 20, "sha256": 32, "sha384": 48, "sha512": 64}[algorithm]
-            if len(expected) == expected_len: tokens.append((algorithm, expected))
-        if not tokens: return None
-        strength = {"sha1": 1, "sha256": 2, "sha384": 3, "sha512": 4}
-        strongest = max(strength[algorithm] for algorithm, _ in tokens)
-        selected = [(algorithm, expected) for algorithm, expected in tokens if strength[algorithm] == strongest]
-        algorithm = selected[0][0]
-        hasher = hashlib.new(algorithm)
-        with artifact.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                hasher.update(chunk)
-        actual = hasher.digest()
-        return any(actual == expected for _, expected in selected)
-    except OSError: return False
+    """Stream a local artifact through strongest supported SRI digests."""
+    tokens = []
+    for token in (value or "").split():
+        token = token.split("?", 1)[0]
+        if "-" not in token:
+            continue
+        algorithm, digest = token.split("-", 1)
+        if algorithm not in {"sha1", "sha256", "sha384", "sha512"}:
+            continue
+        try:
+            expected = base64.b64decode(digest, validate=True)
+        except ValueError:
+            continue
+        expected_len = {"sha1": 20, "sha256": 32, "sha384": 48, "sha512": 64}[algorithm]
+        if len(expected) == expected_len:
+            tokens.append((algorithm, expected))
+    if not tokens:
+        return None
+    strength = {"sha1": 1, "sha256": 2, "sha384": 3, "sha512": 4}
+    strongest = max(strength[algorithm] for algorithm, _ in tokens)
+    selected = [(algorithm, expected) for algorithm, expected in tokens if strength[algorithm] == strongest]
+    actual = _hash_artifact(artifact, selected[0][0])
+    if actual is None:
+        return None
+    return any(hmac.compare_digest(actual, expected) for _, expected in selected)
 
 
 def _verify_checksum(value: str, artifact: Path) -> bool | None:
@@ -83,15 +117,15 @@ def _verify_checksum(value: str, artifact: Path) -> bool | None:
 
 
 def _verify_hex_digest(value: str, artifact: Path, algorithm: str) -> bool | None:
-    if not artifact.is_file(): return None
-    try:
-        if artifact.stat().st_size > 1024 * 1024 * 1024: return False
-        hasher = hashlib.new(algorithm)
-        with artifact.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                hasher.update(chunk)
-        return hasher.hexdigest().lower() == value.lower()
-    except (OSError, ValueError): return False
+    expected_lengths = {"sha256": 64, "sha512": 128}
+    if algorithm not in expected_lengths or not re.fullmatch(
+        rf"[0-9a-fA-F]{{{expected_lengths[algorithm]}}}", value or ""
+    ):
+        return False
+    actual = _hash_artifact(artifact, algorithm)
+    if actual is None:
+        return None
+    return hmac.compare_digest(actual.hex().lower(), value.lower())
 
 
 def _validate_edges(root_name: str, dependencies: list[Dependency], edges: list[Edge], warnings: list[str]) -> list[Edge]:
@@ -425,15 +459,44 @@ def compare_projects(old: ScanResult, new: ScanResult) -> dict:
     def package_source_key(dep: Dependency): return (dep.ecosystem.lower(), dep.name.lower(), dep.source)
     old_exact = {exact(d): d for d in old.dependencies}; new_exact = {exact(d): d for d in new.dependencies}
     old_versions: dict[tuple, list[Dependency]] = {}; new_versions: dict[tuple, list[Dependency]] = {}
-    for dep in old.dependencies: old_versions.setdefault(version_key(dep), []).append(dep)
-    for dep in new.dependencies: new_versions.setdefault(version_key(dep), []).append(dep)
+    old_identity: dict[tuple, list[Dependency]] = {}; new_identity: dict[tuple, list[Dependency]] = {}
+    for dep in old.dependencies:
+        old_versions.setdefault(version_key(dep), []).append(dep)
+        old_identity.setdefault((dep.ecosystem.lower(), dep.name.lower(), dep.version), []).append(dep)
+    for dep in new.dependencies:
+        new_versions.setdefault(version_key(dep), []).append(dep)
+        new_identity.setdefault((dep.ecosystem.lower(), dep.name.lower(), dep.version), []).append(dep)
     source_changes = []; consumed_old = set(); consumed_new = set()
+    integrity_changes = []
+    relationship_changes = []
+    for identity in old_identity.keys() & new_identity.keys():
+        before_list, after_list = old_identity[identity], new_identity[identity]
+        if len(before_list) != 1 or len(after_list) != 1:
+            continue
+        before, after = before_list[0], after_list[0]
+        before_digest = before.integrity or before.checksum
+        after_digest = after.integrity or after.checksum
+        if before_digest != after_digest:
+            integrity_changes.append({
+                "ecosystem": after.ecosystem, "name": after.name, "version": after.version,
+                "source": redact_text(after.source), "from_integrity": before_digest,
+                "to_integrity": after_digest,
+                "review_note": "The same locked package identity has a different integrity value. Verify the lockfile change and artifact provenance.",
+            })
+        before_relationship = (before.direct, before.dev, before.optional, before.depth)
+        after_relationship = (after.direct, after.dev, after.optional, after.depth)
+        if before_relationship != after_relationship:
+            relationship_changes.append({
+                "ecosystem": after.ecosystem, "name": after.name, "version": after.version,
+                "from": {"direct": before.direct, "dev": before.dev, "optional": before.optional, "depth": before.depth},
+                "to": {"direct": after.direct, "dev": after.dev, "optional": after.optional, "depth": after.depth},
+            })
     for item in old_versions.keys() & new_versions.keys():
         before, after = old_versions[item], new_versions[item]
         if len(before) == len(after) == 1 and before[0].source != after[0].source:
             source_changes.append({"ecosystem": after[0].ecosystem, "name": after[0].name,
-                                   "version": after[0].version, "from_source": before[0].source,
-                                   "to_source": after[0].source,
+                                   "version": after[0].version, "from_source": redact_text(before[0].source),
+                                   "to_source": redact_text(after[0].source),
                                    "review_note": "The same package version now resolves from a different source. Verify registry and provenance configuration."})
             consumed_old.add(exact(before[0])); consumed_new.add(exact(after[0]))
     old_by_source: dict[tuple, list[Dependency]] = {}; new_by_source: dict[tuple, list[Dependency]] = {}
@@ -450,14 +513,29 @@ def compare_projects(old: ScanResult, new: ScanResult) -> dict:
                 major_jump = abs(Version(current.version).major - Version(previous.version).major) > 1
             except ValueError: pass
             version_changes.append({"ecosystem": current.ecosystem, "name": current.name,
-                                    "source": current.source, "from": previous.version,
+                                    "source": redact_text(current.source), "from": previous.version,
                                     "to": current.version, "major_version_jump": major_jump,
                                     "review_note": "Major version jump spans more than one major version." if major_jump else "Version changed."})
             consumed_old.add(exact(previous)); consumed_new.add(exact(current))
     additions = [dep.to_dict() for item, dep in new_exact.items() if item not in old_exact and item not in consumed_new]
     removals = [dep.to_dict() for item, dep in old_exact.items() if item not in new_exact and item not in consumed_old]
-    return {"old_root": old.root, "new_root": new.root, "added": additions,
-            "removed": removals, "version_changes": version_changes, "source_changes": source_changes,
-            "summary": {"added": len(additions), "removed": len(removals),
-                        "version_changes": len(version_changes), "source_changes": len(source_changes)}}
+    integrity_changes.sort(key=lambda item: (item["ecosystem"], item["name"], item["version"]))
+    relationship_changes.sort(key=lambda item: (item["ecosystem"], item["name"], item["version"]))
+    version_changes.sort(key=lambda item: (item["ecosystem"], item["name"], item["from"], item["to"]))
+    source_changes.sort(key=lambda item: (item["ecosystem"], item["name"], item["version"]))
+    additions.sort(key=lambda item: (item["ecosystem"], item["name"], item["version"]))
+    removals.sort(key=lambda item: (item["ecosystem"], item["name"], item["version"]))
+    return {
+        "old_root": old.root, "new_root": new.root,
+        "added": additions, "removed": removals,
+        "version_changes": version_changes, "source_changes": source_changes,
+        "integrity_changes": integrity_changes,
+        "relationship_changes": relationship_changes,
+        "summary": {
+            "added": len(additions), "removed": len(removals),
+            "version_changes": len(version_changes), "source_changes": len(source_changes),
+            "integrity_changes": len(integrity_changes),
+            "relationship_changes": len(relationship_changes),
+        },
+    }
 

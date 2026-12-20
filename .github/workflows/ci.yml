@@ -7,7 +7,10 @@ on:
       - "src/**"
       - "tests/**"
       - "fixtures/**"
+      - "docs/**"
+      - "README.md"
       - "pyproject.toml"
+      - ".github/workflows/ci.yml"
   pull_request:
   workflow_dispatch:
 
@@ -22,6 +25,9 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
+    env:
+      PYTHONHASHSEED: random
+      PYTHONPATH: src
     steps:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -29,26 +35,38 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Compile source
-        run: python -m compileall -q src
+      - name: Compile source and tests
+        run: python -m compileall -q src tests
       - name: Run unit and fixture tests
-        env:
-          PYTHONPATH: src
         run: python -m unittest discover -s tests -v
       - name: Validate offline CLI and machine-readable output
-        env:
-          PYTHONPATH: src
         run: |
+          python -m dte --version
+          python -m dte --help >/tmp/dte-help.txt
           python -m dte scan fixtures/benign --format json -o /tmp/dte-scan.json
           python -m dte inventory fixtures/benign -o /tmp/dte-bom.json
           python -m dte graph fixtures/benign --format dot -o /tmp/dte-graph.dot
+          python -m dte graph fixtures/benign --format mermaid -o /tmp/dte-graph.mmd
           python -m dte report fixtures/benign --format sarif -o /tmp/dte.sarif
+          python -m dte inspect is-number --project fixtures/benign --format json -o /tmp/dte-inspect.json
+          python -m dte diff fixtures/benign fixtures/benign --format json -o /tmp/dte-diff.json
           python - <<'PY'
           import json
           from pathlib import Path
 
-          for path in ['/tmp/dte-scan.json', '/tmp/dte-bom.json', '/tmp/dte.sarif']:
-              with open(path, encoding='utf-8') as stream:
+          for path in (
+              "/tmp/dte-scan.json",
+              "/tmp/dte-bom.json",
+              "/tmp/dte.sarif",
+              "/tmp/dte-inspect.json",
+              "/tmp/dte-diff.json",
+          ):
+              with open(path, encoding="utf-8") as stream:
                   json.load(stream)
-          assert 'digraph dependencies' in Path('/tmp/dte-graph.dot').read_text(encoding='utf-8')
+          bom = json.loads(Path("/tmp/dte-bom.json").read_text(encoding="utf-8"))
+          sarif = json.loads(Path("/tmp/dte.sarif").read_text(encoding="utf-8"))
+          assert bom["bomFormat"] == "CycloneDX" and bom["specVersion"] == "1.5"
+          assert sarif["version"] == "2.1.0"
+          assert "digraph dependencies" in Path("/tmp/dte-graph.dot").read_text(encoding="utf-8")
+          assert Path("/tmp/dte-graph.mmd").read_text(encoding="utf-8").startswith("flowchart TD")
           PY

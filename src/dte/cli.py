@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from . import __version__
 from .engine import compare_projects, scan_project
 from .policy import check_policy, load_policy
 from .report import to_cyclonedx, to_markdown, to_sarif
+from .models import redact_text
 
 
 def _common(parser):
@@ -27,8 +29,21 @@ def _scan(args):
                         artifact_dir=args.artifact_dir, registry_intel=args.registry_intel)
 
 
+def _sanitize_output(value):
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, list):
+        return [_sanitize_output(item) for item in value]
+    if isinstance(value, tuple):
+        return [_sanitize_output(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _sanitize_output(item) for key, item in value.items()}
+    return value
+
+
 def _emit(data, output=None):
-    text = data if isinstance(data, str) else json.dumps(data, indent=2, sort_keys=True)
+    data = _sanitize_output(data)
+    text = data if isinstance(data, str) else json.dumps(data, indent=2, sort_keys=True, allow_nan=False)
     rendered = text + ("" if text.endswith("\n") else "\n")
     if output:
         import os
@@ -51,28 +66,50 @@ def _emit(data, output=None):
         print(text)
 
 
+def _terminal_text(value: object) -> str:
+    text = str(value)
+    text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", text)
+    return "".join(
+        char if ord(char) >= 32 and not 0x7F <= ord(char) <= 0x9F
+        else f"\\x{ord(char):02x}"
+        for char in text
+    )
+
+
 def _human(scan):
-    print(f"Dependency Trust Engine {__version__} — {scan.root_name}")
+    print(f"Dependency Trust Engine {__version__} — {_terminal_text(scan.root_name)}")
     print(f"{len(scan.dependencies)} dependencies | {sum(d.direct for d in scan.dependencies)} direct | {sum(not d.direct for d in scan.dependencies)} transitive | {'online' if scan.online else 'offline'}")
     print("-" * 90)
-    if not scan.dependencies: print("No dependencies were resolved.")
+    if not scan.dependencies:
+        print("No dependencies were resolved.")
     for dep in sorted(scan.dependencies, key=lambda d: (d.ecosystem, d.name, d.version)):
         score = scan.risk_scores.get(dep.id, {}).get("trust_risk_score", 0)
-        vulnerability = max((e.severity for e in scan.evidence if e.dependency_id == dep.id and e.kind == "vulnerability"), key=lambda x: {"critical": 5, "high": 4, "medium": 3, "low": 2, "unknown": 1}.get(x, 0), default="none")
-        print(f"{dep.ecosystem:<6} {dep.name:<34.34} {dep.version:<18.18} {'direct' if dep.direct else 'transitive':<10} depth={dep.depth:<3} trust={score:>3}/100 vuln={vulnerability}")
+        vulnerability = max(
+            (e.severity for e in scan.evidence if e.dependency_id == dep.id and e.kind == "vulnerability"),
+            key=lambda x: {"critical": 5, "high": 4, "medium": 3, "low": 2, "unknown": 1}.get(x, 0),
+            default="none",
+        )
+        print(
+            f"{_terminal_text(dep.ecosystem):<6} {_terminal_text(dep.name):<34.34} "
+            f"{_terminal_text(dep.version):<18.18} {'direct' if dep.direct else 'transitive':<10} "
+            f"depth={dep.depth:<3} trust={score:>3}/100 vuln={vulnerability}"
+        )
     print("-" * 90)
     if scan.evidence:
         print(f"Evidence ({len(scan.evidence)}):")
         by_id = scan.by_id()
         for item in scan.evidence:
-            dep = by_id.get(item.dependency_id); label = f"{dep.name}@{dep.version}" if dep else item.dependency_id
-            print(f"[{item.severity.upper():8}] {label}: {item.title}")
-            print(f"           {item.detail}")
-            print(f"           confidence={item.confidence}; source={item.source}")
-    else: print("No findings from the enabled evidence sources and checks.")
+            dep = by_id.get(item.dependency_id)
+            label = f"{dep.name}@{dep.version}" if dep else item.dependency_id
+            print(f"[{_terminal_text(item.severity).upper():8}] {_terminal_text(label)}: {_terminal_text(item.title)}")
+            print(f"           {_terminal_text(item.detail)}")
+            print(f"           confidence={_terminal_text(item.confidence)}; source={_terminal_text(item.source)}")
+    else:
+        print("No findings from the enabled evidence sources and checks.")
     if scan.warnings:
         print("Warnings:")
-        for warning in scan.warnings: print(f"  - {warning}")
+        for warning in scan.warnings:
+            print(f"  - {_terminal_text(warning)}")
     print("Trust scores are heuristic; vulnerability severities are separate and excluded from trust scoring.")
 
 
@@ -116,21 +153,37 @@ def build_parser():
 
 
 def _graph_output(scan, fmt):
-    if fmt == "json": return {"root": scan.root_name, "dependencies": [d.to_dict() for d in scan.dependencies], "edges": [e.to_dict() for e in scan.edges]}
-    deps = scan.by_id(); lines = ["flowchart TD" if fmt == "mermaid" else "digraph dependencies {"]
-    root = f"root:{scan.root_name}"
-    def quoted(s): return '"' + s.replace('"', '\\"') + '"'
+    if fmt == "json":
+        return {
+            "root": scan.root_name,
+            "dependencies": [d.to_dict() for d in scan.dependencies],
+            "edges": [e.to_dict() for e in scan.edges],
+        }
+    deps = scan.by_id()
+    lines = ["flowchart TD" if fmt == "mermaid" else "digraph dependencies {"]
+
+    def quoted(value):
+        safe = _terminal_text(value).replace("\\", "\\\\").replace('"', '\\"')
+        return '"' + safe + '"'
+
+    root_label = quoted(scan.root_name)
     for dep in scan.dependencies:
         node_id = "n" + dep.id
         label = f"{dep.name}@{dep.version}\\n{dep.ecosystem} depth={dep.depth}"
-        lines.append(f"  {node_id}[{quoted(label)}]" if fmt == "mermaid" else f"  {node_id} [label={quoted(label)}];")
+        label = quoted(label)
+        lines.append(
+            f"  {node_id}[{label}]"
+            if fmt == "mermaid"
+            else f"  {node_id} [label={label}];"
+        )
     for edge in scan.edges:
-        source = "root" if edge.source == root or edge.source.startswith("root:") else "n" + edge.source
+        source = "root" if edge.source == f"root:{scan.root_name}" or edge.source.startswith("root:") else "n" + edge.source
         target = "n" + edge.target
         lines.append(f"  {source} --> {target}" if fmt == "mermaid" else f"  {source} -> {target};")
-    if fmt == "mermaid": lines.insert(1, f"  root((\"{scan.root_name}\"))")
+    if fmt == "mermaid":
+        lines.insert(1, f"  root(({root_label}))")
     else:
-        lines.insert(1, f"  root [shape=box,label={quoted(scan.root_name)}];")
+        lines.insert(1, f"  root [shape=box,label={root_label}];")
         lines.append("}")
     return "\n".join(lines)
 
@@ -147,7 +200,7 @@ def main(argv=None) -> int:
                 )
                 matches = [d for d in scan.dependencies if d.name.lower() == args.package.lower() or d.purl.lower() == args.package.lower()]
                 if not matches:
-                    print(f"Package not found: {args.package}", file=sys.stderr); return 2
+                    print(f"Package not found: {_terminal_text(args.package)}", file=sys.stderr); return 2
                 deps = {d.id: d for d in matches}
                 data = {"packages": [d.to_dict() for d in matches],
                         "risk_scores": {k: scan.risk_scores.get(k, {}) for k in deps},
@@ -156,9 +209,9 @@ def main(argv=None) -> int:
                 if args.format == "json":
                     _emit(data, args.output)
                 else:
-                    lines = [f"{d.ecosystem}:{d.name}@{d.version} trust={scan.risk_scores.get(d.id, {}).get('trust_risk_score', 0)}/100" for d in matches]
-                    lines.extend(f"[{e.severity.upper()}] {e.title}: {e.detail}" for e in scan.evidence if e.dependency_id in deps)
-                    _emit("\\n".join(lines), args.output)
+                    lines = [f"{_terminal_text(d.ecosystem)}:{_terminal_text(d.name)}@{_terminal_text(d.version)} trust={scan.risk_scores.get(d.id, {}).get('trust_risk_score', 0)}/100" for d in matches]
+                    lines.extend(f"[{_terminal_text(e.severity.upper())}] {_terminal_text(e.title)}: {_terminal_text(e.detail)}" for e in scan.evidence if e.dependency_id in deps)
+                    _emit("\n".join(lines), args.output)
                 return 0
             if args.command == "inventory":
                 scan = _scan(args); _emit(to_cyclonedx(scan), args.output); return 0
@@ -178,13 +231,15 @@ def main(argv=None) -> int:
                 else:
                     lines = [
                         "Dependency diff",
-                        f"Added: {len(data['added'])} | Removed: {len(data['removed'])} | Version changes: {len(data['version_changes'])} | Source changes: {len(data['source_changes'])}",
+                        f"Added: {len(data['added'])} | Removed: {len(data['removed'])} | Version changes: {len(data['version_changes'])} | Source changes: {len(data['source_changes'])} | Integrity changes: {len(data.get('integrity_changes', []))} | Relationship changes: {len(data.get('relationship_changes', []))}",
                     ]
-                    lines.extend(f"  + {dep['ecosystem']}:{dep['name']}@{dep['version']}" for dep in data["added"])
-                    lines.extend(f"  - {dep['ecosystem']}:{dep['name']}@{dep['version']}" for dep in data["removed"])
-                    lines.extend(f"  ~ {item['ecosystem']}:{item['name']} {item['from']} -> {item['to']}" for item in data["version_changes"])
-                    lines.extend(f"  ! {item['ecosystem']}:{item['name']}@{item['version']} source {item['from_source']} -> {item['to_source']}" for item in data["source_changes"])
-                    _emit("\\n".join(lines), args.output)
+                    lines.extend(f"  + {_terminal_text(dep['ecosystem'])}:{_terminal_text(dep['name'])}@{_terminal_text(dep['version'])}" for dep in data["added"])
+                    lines.extend(f"  - {_terminal_text(dep['ecosystem'])}:{_terminal_text(dep['name'])}@{_terminal_text(dep['version'])}" for dep in data["removed"])
+                    lines.extend(f"  ~ {_terminal_text(item['ecosystem'])}:{_terminal_text(item['name'])} {_terminal_text(item['from'])} -> {_terminal_text(item['to'])}" for item in data["version_changes"])
+                    lines.extend(f"  ! {_terminal_text(item['ecosystem'])}:{_terminal_text(item['name'])}@{_terminal_text(item['version'])} source changed" for item in data["source_changes"])
+                    lines.extend(f"  # {_terminal_text(item['ecosystem'])}:{_terminal_text(item['name'])}@{_terminal_text(item['version'])} integrity changed" for item in data.get("integrity_changes", []))
+                    lines.extend(f"  * {_terminal_text(item['ecosystem'])}:{_terminal_text(item['name'])}@{_terminal_text(item['version'])} relationship changed" for item in data.get("relationship_changes", []))
+                    _emit("\n".join(lines), args.output)
                 return 0
             scan = _scan(args)
             if args.command == "policy":
@@ -206,6 +261,6 @@ def main(argv=None) -> int:
             elif fmt == "inventory": _emit(to_cyclonedx(scan), args.output)
             elif fmt == "markdown": _emit(to_markdown(scan), args.output)
             return 0
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError) as exc:
         print(f"dte: error: {exc}", file=sys.stderr); return 2
     return 2
