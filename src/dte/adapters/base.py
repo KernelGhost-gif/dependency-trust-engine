@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import stat
 from pathlib import Path
 from typing import Protocol
 from ..models import ParsedProject
@@ -15,6 +17,23 @@ class Adapter(Protocol):
     def parse(self, root: Path) -> ParsedProject: ...
 
 
+def resolve_project_file(root: Path, path: Path | str) -> Path:
+    """Resolve an input file and reject symlink escapes and non-regular files."""
+    project_root = Path(root).expanduser().resolve()
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        candidate = project_root / candidate
+    try:
+        resolved = candidate.resolve(strict=True)
+        resolved.relative_to(project_root)
+        mode = resolved.stat().st_mode
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"project input is missing or resolves outside the project root: {candidate}") from exc
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"project input is not a regular file: {candidate}")
+    return resolved
+
+
 def read_text(path: Path) -> str:
     try:
         with path.open("rb") as stream:
@@ -26,13 +45,33 @@ def read_text(path: Path) -> str:
         raise ValueError(f"{path.name} is not valid UTF-8") from exc
 
 
+def read_project_text(root: Path, path: Path | str) -> str:
+    return read_text(resolve_project_file(root, path))
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str):
+    raise ValueError(f"non-standard JSON numeric constant: {value}")
+
+
+def strict_json_loads(value: str):
+    return json.loads(value, object_pairs_hook=_unique_object, parse_constant=_reject_json_constant)
+
+
 def parse_manifest(root: Path, name: str) -> dict:
-    import json
     path = root / name
     if not path.is_file():
         return {}
     try:
-        value = json.loads(read_text(path))
+        value = strict_json_loads(read_project_text(root, path))
     except (json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise ValueError(f"invalid {name}: {exc}") from exc
     if not isinstance(value, dict):

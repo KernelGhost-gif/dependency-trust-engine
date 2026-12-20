@@ -94,6 +94,31 @@ def _verify_hex_digest(value: str, artifact: Path, algorithm: str) -> bool | Non
     except (OSError, ValueError): return False
 
 
+def _validate_edges(root_name: str, dependencies: list[Dependency], edges: list[Edge], warnings: list[str]) -> list[Edge]:
+    """Drop dangling/self edges and collapse duplicate graph relationships."""
+    root_id = f"root:{root_name}"
+    known = {dep.id for dep in dependencies}
+    seen: set[tuple[str, str, str]] = set()
+    valid: list[Edge] = []
+    for edge in edges:
+        if edge.target not in known:
+            warnings.append(f"Dropped dependency edge with unknown target: {edge.target}")
+            continue
+        if edge.source != root_id and edge.source not in known:
+            warnings.append(f"Dropped dependency edge with unknown source: {edge.source}")
+            continue
+        if edge.source == edge.target:
+            warnings.append(f"Dropped self-referential dependency edge: {edge.source}")
+            continue
+        key = (edge.source, edge.target, edge.kind)
+        if key in seen:
+            warnings.append(f"Collapsed duplicate dependency edge: {edge.source} -> {edge.target}")
+            continue
+        seen.add(key)
+        valid.append(edge)
+    return valid
+
+
 def _compute_depths(root_name: str, dependencies: list[Dependency], edges: list[Edge]) -> None:
     root_id = f"root:{root_name}"
     by_id = {d.id: d for d in dependencies}
@@ -284,6 +309,7 @@ def scan_project(root: Path | str = ".", *, online: bool = False, cache_dir: Pat
     if len(root_names) > 1:
         root_id = f"root:{root_name}"
         edges = [Edge(root_id if edge.source.startswith("root:") else edge.source, edge.target, edge.kind) for edge in edges]
+    edges = _validate_edges(root_name, dependencies, edges, warnings)
     _compute_depths(root_name, dependencies, edges)
     for dep in dependencies:
         if dep.metadata.get("reachable_from_root") is False:
@@ -312,13 +338,32 @@ def scan_project(root: Path | str = ".", *, online: bool = False, cache_dir: Pat
                  "The lockfile records a package install script. The script was not executed or inspected dynamically.", severity="low", confidence="high",
                  recommendation="Inspect the package's install hook and source before allowing it in a sensitive build.")
         if dep.ecosystem == "npm" and dep.registry:
-            allowed_hosts = {"registry.npmjs.org", "registry.yarnpkg.com"}
             from urllib.parse import urlparse
-            if urlparse(dep.registry).hostname not in allowed_hosts:
+            try:
+                registry_url = urlparse(dep.registry)
+                approved = (
+                    registry_url.scheme == "https"
+                    and registry_url.hostname in {"registry.npmjs.org", "registry.yarnpkg.com"}
+                    and registry_url.port in (None, 443)
+                    and registry_url.username is None
+                    and registry_url.password is None
+                )
+            except ValueError:
+                approved = False
+            if not approved:
                 dep.metadata["non_default_registry"] = True
         elif dep.ecosystem == "cargo" and dep.source.startswith("registry+"):
-            allowed_cargo = ("registry+https://github.com/rust-lang/crates.io-index", "registry+https://index.crates.io")
-            if not dep.source.startswith(allowed_cargo):
+            from urllib.parse import urlparse
+            try:
+                registry_url = urlparse(dep.source[len("registry+"):])
+                approved = registry_url.scheme == "https" and registry_url.port in (None, 443)
+                approved = approved and (
+                    (registry_url.hostname == "index.crates.io" and registry_url.path in ("", "/"))
+                    or (registry_url.hostname == "github.com" and registry_url.path.rstrip("/") == "/rust-lang/crates.io-index")
+                )
+            except ValueError:
+                approved = False
+            if not approved:
                 dep.metadata["non_default_registry"] = True
         if dep.metadata.get("non_default_registry"):
             _add(evidence, dep, "non_default_registry", "Package resolved from a non-default registry host",

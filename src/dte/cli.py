@@ -29,8 +29,24 @@ def _scan(args):
 
 def _emit(data, output=None):
     text = data if isinstance(data, str) else json.dumps(data, indent=2, sort_keys=True)
+    rendered = text + ("" if text.endswith("\n") else "\n")
     if output:
-        target = Path(output); target.parent.mkdir(parents=True, exist_ok=True); target.write_text(text + ("" if text.endswith("\n") else "\n"), encoding="utf-8")
+        import os
+        import tempfile
+        target = Path(output)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=".dte-report-", suffix=".tmp", dir=target.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(rendered)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, target)
+        finally:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
     else:
         print(text)
 
@@ -73,9 +89,24 @@ def build_parser():
     p = sub.add_parser("inspect", help="show evidence for one package")
     p.add_argument("package", help="package name or purl")
     p.add_argument("--project", default=".")
-    p.add_argument("--online", action="store_true"); p.add_argument("--advisories"); p.add_argument("--malicious-intel"); p.add_argument("--cache-dir")
+    p.add_argument("--online", action="store_true")
+    p.add_argument("--registry-intel", action="store_true")
+    p.add_argument("--artifact-dir")
+    p.add_argument("--advisories")
+    p.add_argument("--malicious-intel")
+    p.add_argument("--cache-dir")
+    p.add_argument("--format", choices=("json", "human"), default="json")
+    p.add_argument("-o", "--output")
     p = sub.add_parser("diff", help="compare dependency sets in two project directories")
-    p.add_argument("old"); p.add_argument("new"); p.add_argument("--online", action="store_true"); p.add_argument("--advisories"); p.add_argument("--cache-dir"); p.add_argument("--format", choices=("human", "json"), default="human"); p.add_argument("-o", "--output")
+    p.add_argument("old"); p.add_argument("new")
+    p.add_argument("--online", action="store_true")
+    p.add_argument("--registry-intel", action="store_true")
+    p.add_argument("--artifact-dir")
+    p.add_argument("--advisories")
+    p.add_argument("--malicious-intel")
+    p.add_argument("--cache-dir")
+    p.add_argument("--format", choices=("human", "json"), default="human")
+    p.add_argument("-o", "--output")
     p = sub.add_parser("policy"); policy_sub = p.add_subparsers(dest="policy_command", required=True)
     check = policy_sub.add_parser("check", help="evaluate scan evidence against policy")
     _common(check); check.add_argument("--policy"); check.add_argument("-o", "--output")
@@ -109,39 +140,67 @@ def main(argv=None) -> int:
     try:
         if args.command in {"scan", "audit", "report", "graph", "inventory", "inspect", "diff", "policy"}:
             if args.command == "inspect":
-                scan = scan_project(args.project, online=args.online, cache_dir=args.cache_dir,
-                                    advisory_file=args.advisories, malicious_intel_file=args.malicious_intel)
+                scan = scan_project(
+                    args.project, online=args.online, registry_intel=args.registry_intel,
+                    cache_dir=args.cache_dir, advisory_file=args.advisories,
+                    malicious_intel_file=args.malicious_intel, artifact_dir=args.artifact_dir,
+                )
                 matches = [d for d in scan.dependencies if d.name.lower() == args.package.lower() or d.purl.lower() == args.package.lower()]
                 if not matches:
                     print(f"Package not found: {args.package}", file=sys.stderr); return 2
                 deps = {d.id: d for d in matches}
                 data = {"packages": [d.to_dict() for d in matches],
                         "risk_scores": {k: scan.risk_scores.get(k, {}) for k in deps},
-                        "evidence": [e.to_dict() for e in scan.evidence if e.dependency_id in deps]}
-                _emit(data); return 0
+                        "evidence": [e.to_dict() for e in scan.evidence if e.dependency_id in deps],
+                        "warnings": scan.warnings}
+                if args.format == "json":
+                    _emit(data, args.output)
+                else:
+                    lines = [f"{d.ecosystem}:{d.name}@{d.version} trust={scan.risk_scores.get(d.id, {}).get('trust_risk_score', 0)}/100" for d in matches]
+                    lines.extend(f"[{e.severity.upper()}] {e.title}: {e.detail}" for e in scan.evidence if e.dependency_id in deps)
+                    _emit("\\n".join(lines), args.output)
+                return 0
             if args.command == "inventory":
                 scan = _scan(args); _emit(to_cyclonedx(scan), args.output); return 0
             if args.command == "graph":
                 scan = _scan(args); data = _graph_output(scan, args.format); _emit(data, args.output); return 0
             if args.command == "diff":
-                old = scan_project(args.old, online=args.online, cache_dir=args.cache_dir, advisory_file=args.advisories)
-                new = scan_project(args.new, online=args.online, cache_dir=args.cache_dir, advisory_file=args.advisories)
+                scan_options = {
+                    "online": args.online, "registry_intel": args.registry_intel,
+                    "cache_dir": args.cache_dir, "advisory_file": args.advisories,
+                    "malicious_intel_file": args.malicious_intel, "artifact_dir": args.artifact_dir,
+                }
+                old = scan_project(args.old, **scan_options)
+                new = scan_project(args.new, **scan_options)
                 data = compare_projects(old, new)
-                if args.format == "json": _emit(data, args.output)
+                if args.format == "json":
+                    _emit(data, args.output)
                 else:
-                    print("Dependency diff")
-                    print(f"Added: {len(data['added'])} | Removed: {len(data['removed'])} | Version changes: {len(data['version_changes'])}")
-                    for dep in data["added"]: print(f"  + {dep['ecosystem']}:{dep['name']}@{dep['version']}")
-                    for dep in data["removed"]: print(f"  - {dep['ecosystem']}:{dep['name']}@{dep['version']}")
-                    for change in data["version_changes"]: print(f"  ~ {change['ecosystem']}:{change['name']} {change['from']} -> {change['to']}")
-                    for change in data["source_changes"]: print(f"  ! {change['ecosystem']}:{change['name']}@{change['version']} source {change['from_source']} -> {change['to_source']}")
+                    lines = [
+                        "Dependency diff",
+                        f"Added: {len(data['added'])} | Removed: {len(data['removed'])} | Version changes: {len(data['version_changes'])} | Source changes: {len(data['source_changes'])}",
+                    ]
+                    lines.extend(f"  + {dep['ecosystem']}:{dep['name']}@{dep['version']}" for dep in data["added"])
+                    lines.extend(f"  - {dep['ecosystem']}:{dep['name']}@{dep['version']}" for dep in data["removed"])
+                    lines.extend(f"  ~ {item['ecosystem']}:{item['name']} {item['from']} -> {item['to']}" for item in data["version_changes"])
+                    lines.extend(f"  ! {item['ecosystem']}:{item['name']}@{item['version']} source {item['from_source']} -> {item['to_source']}" for item in data["source_changes"])
+                    _emit("\\n".join(lines), args.output)
                 return 0
             scan = _scan(args)
             if args.command == "policy":
                 result = check_policy(scan, load_policy(args.policy)); _emit(result, args.output)
                 return 0 if result["passed"] else 1
             fmt = args.format
-            if fmt == "human": _human(scan)
+            if fmt == "human":
+                if args.output:
+                    from contextlib import redirect_stdout
+                    from io import StringIO
+                    buffer = StringIO()
+                    with redirect_stdout(buffer):
+                        _human(scan)
+                    _emit(buffer.getvalue(), args.output)
+                else:
+                    _human(scan)
             elif fmt == "json": _emit(scan.to_dict(), args.output)
             elif fmt == "sarif": _emit(to_sarif(scan), args.output)
             elif fmt == "inventory": _emit(to_cyclonedx(scan), args.output)

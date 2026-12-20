@@ -21,6 +21,23 @@ MAX_RESPONSE = 8 * 1024 * 1024
 MAX_FEED = 16 * 1024 * 1024
 
 
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value: str):
+    raise ValueError(f"non-standard JSON numeric constant: {value}")
+
+
+def _strict_json_loads(raw: str):
+    return json.loads(raw, object_pairs_hook=_unique_json_object, parse_constant=_reject_json_constant)
+
+
 def _read_json_file(path: Path, limit: int, label: str) -> Any:
     """Read bounded UTF-8 JSON without trusting a prior stat() size check."""
     try:
@@ -31,8 +48,8 @@ def _read_json_file(path: Path, limit: int, label: str) -> Any:
     if len(raw) > limit:
         raise ValueError(f"{label} exceeds {limit}-byte limit")
     try:
-        return json.loads(raw.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return _strict_json_loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise ValueError(f"cannot parse {label} as UTF-8 JSON: {exc}") from exc
 
 
@@ -94,8 +111,8 @@ def _https_json(url: str, *, method: str = "GET", payload: dict | None = None, t
     if len(raw) > MAX_RESPONSE:
         raise ValueError("intelligence response exceeds size limit")
     try:
-        value = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        value = _strict_json_loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise ValueError("intelligence endpoint returned invalid UTF-8 JSON") from exc
     return value
 

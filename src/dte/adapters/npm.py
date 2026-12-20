@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 from ..models import Dependency, Edge, ParsedProject
-from .base import Adapter, parse_manifest, read_text
+from .base import Adapter, parse_manifest, read_project_text, strict_json_loads
 
 DEFAULT_REGISTRY = "https://registry.npmjs.org/"
 
@@ -74,7 +74,7 @@ class NpmAdapter:
         import json
         if lock_path.is_file():
             try:
-                lock = json.loads(read_text(lock_path))
+                lock = strict_json_loads(read_project_text(root, lock_path))
             except (ValueError, json.JSONDecodeError, RecursionError) as exc:
                 raise ValueError(f"invalid {lock_name}: {exc}") from exc
         else:

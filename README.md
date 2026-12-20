@@ -54,7 +54,7 @@ dte audit . --online --registry-intel
 
 The OSV endpoint is `https://api.osv.dev/v1/querybatch`. npm release metadata is read from `https://registry.npmjs.org/`; PyPI metadata is read from `https://pypi.org/pypi/`. Responses are size-limited, parsed as JSON, checked for expected response shapes, and cached with atomic file replacement. Only HTTPS destinations and HTTPS redirects are accepted. Failed online lookups are reported as warnings; a network failure is not interpreted as a clean result.
 
-Default cache location: `~/.cache/dte`. Override with `--cache-dir`. Cache entries expire after seven days; invalid or oversized entries are ignored with a warning.
+Default cache location: `~/.cache/dte`. Override with `--cache-dir`. Cache entries expire after seven days; invalid or oversized entries are ignored with a warning. Cache file reads refuse symlinks, cache namespaces are validated, and newly written cache files use owner-only permissions.
 
 ### Offline advisory database
 
@@ -117,7 +117,7 @@ Expected paths are `npm/<package>/<version>.tgz`, `cargo/<name>-<version>.crate`
 
 The YAML readers for pnpm and Yarn intentionally parse the package-manager lockfile structures DTE needs; they are not general YAML interpreters. Unusual or newly introduced lockfile layouts may produce warnings or incomplete edges. DTE will not silently claim that an unparsed graph is complete.
 
-For requirements files, direct references, common version specifiers, hashes, and one-level local `-r` includes are recognized. Environment markers are retained as declaration context but are not evaluated against every target platform. Pip requirements without a resolved lockfile cannot establish transitive dependencies.
+For requirements files, direct references, common version specifiers, hashes, continuations, and recursive local `-r` / `--requirement` includes are recognized. Include traversal is confined to the project root, detects cycles, and is capped at eight nested levels and 128 files. Duplicate resolved declarations are collapsed with a warning. Environment markers are retained as declaration context but are not evaluated against every target platform. Pip requirements without a resolved lockfile cannot establish transitive dependencies.
 
 ### Extending ecosystems
 
@@ -139,8 +139,8 @@ The adapter interface and graph models are in `src/dte/adapters/base.py` and `sr
 dte scan [path] [--online] [--registry-intel] [--advisories FILE]
          [--malicious-intel FILE] [--artifact-dir DIR] [--format human|json|sarif|inventory|markdown]
 dte graph [path] [--format dot|mermaid|json]
-dte inspect <package> [--project PATH]
-dte diff <old-project> <new-project> [--format human|json]
+dte inspect <package> [--project PATH] [--online] [--registry-intel] [--artifact-dir DIR] [--format human|json] [-o FILE]
+dte diff <old-project> <new-project> [--online] [--registry-intel] [--artifact-dir DIR] [--malicious-intel FILE] [--format human|json] [-o FILE]
 dte audit [path] [scan options]
 dte policy check [path] [--policy FILE] [scan options]
 dte report [path] [--format human|json|sarif|inventory|markdown]
@@ -174,7 +174,7 @@ Registry maintainer data is observational. DTE can compare the current npm maint
 
 ## Security model and limitations
 
-See [Threat Model](docs/THREAT_MODEL.md), [Architecture](docs/ARCHITECTURE.md), and [Supported Formats](docs/SUPPORTED_FORMATS.md). The scanner treats project files as untrusted input, limits file/feed/response sizes, rejects malformed data, avoids package-manager subprocesses, and never evaluates package scripts. Online mode is opt-in and HTTPS-only. A lockfile is evidence of a selected resolution; it is not proof that the publisher, build, registry, or binary artifact is trustworthy.
+See [Threat Model](docs/THREAT_MODEL.md), [Architecture](docs/ARCHITECTURE.md), and [Supported Formats](docs/SUPPORTED_FORMATS.md). The scanner treats project files as untrusted input, confines symlink-resolved inputs to the scan root, limits file/feed/response sizes, rejects duplicate JSON keys and non-standard numeric constants, validates graph edges, avoids package-manager subprocesses, and never evaluates package scripts. Report files are written through an atomic same-directory replacement. Online mode is opt-in and HTTPS-only. A lockfile is evidence of a selected resolution; it is not proof that the publisher, build, registry, or binary artifact is trustworthy.
 
 ## Development and tests
 

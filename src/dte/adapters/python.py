@@ -5,7 +5,7 @@ import tomllib
 from pathlib import Path
 from urllib.parse import urlparse
 from ..models import Dependency, Edge, ParsedProject
-from .base import Adapter, read_text
+from .base import Adapter, read_project_text, resolve_project_file
 
 _REQ = re.compile(r"^\s*([A-Za-z0-9_.-]+)(?:\[[^]]+\])?\s*(.*)$")
 
@@ -63,7 +63,7 @@ class PythonAdapter:
     def parse(self, root: Path) -> ParsedProject:
         pyproject = {}
         if (root / "pyproject.toml").is_file():
-            try: pyproject = tomllib.loads(read_text(root / "pyproject.toml"))
+            try: pyproject = tomllib.loads(read_project_text(root, root / "pyproject.toml"))
             except tomllib.TOMLDecodeError as exc: raise ValueError(f"invalid pyproject.toml: {exc}") from exc
         tool_poetry = (pyproject.get("tool") or {}).get("poetry") or {}
         project = pyproject.get("project") or {}
@@ -91,7 +91,7 @@ class PythonAdapter:
         files: list[str] = []
         lock = root / "poetry.lock"
         if lock.is_file():
-            try: data = tomllib.loads(read_text(lock))
+            try: data = tomllib.loads(read_project_text(root, lock))
             except tomllib.TOMLDecodeError as exc: raise ValueError(f"invalid poetry.lock: {exc}") from exc
             packages = data.get("package", [])
             by_name: dict[str, list[Dependency]] = {}
@@ -129,35 +129,76 @@ class PythonAdapter:
             if not direct: warnings.append("poetry.lock parsed without a usable pyproject.toml; direct dependencies are unknown.")
         else:
             req_files = [p for p in root.glob("requirements*.txt") if p.is_file()]
-            for req_file in sorted(req_files):
-                lines = read_text(req_file).splitlines()
-                logical = []; continuation = ""
-                for line in lines:
+            visited: set[Path] = set()
+            active: set[Path] = set()
+            max_include_depth = 8
+            max_requirement_files = 128
+
+            def collect_requirements(req_path: Path, depth: int = 0) -> None:
+                if depth > max_include_depth:
+                    warnings.append(f"Requirements include depth exceeds {max_include_depth}: {req_path}")
+                    return
+                try:
+                    resolved = resolve_project_file(root, req_path)
+                except ValueError as exc:
+                    warnings.append(f"Rejected requirements input {req_path}: {exc}")
+                    return
+                if resolved in active:
+                    warnings.append(f"Requirements include cycle detected: {resolved.relative_to(root.resolve())}")
+                    return
+                if resolved in visited:
+                    return
+                if len(visited) >= max_requirement_files:
+                    warnings.append(f"Requirements file count exceeds {max_requirement_files}; remaining includes were skipped.")
+                    return
+                visited.add(resolved)
+                active.add(resolved)
+                relative_name = str(resolved.relative_to(root.resolve()))
+                files.append(relative_name)
+                logical: list[str] = []
+                continuation = ""
+                for line in read_project_text(root, resolved).splitlines():
                     if line.rstrip().endswith("\\"):
-                        continuation += line.rstrip()[:-1] + " "; continue
-                    logical.append(continuation + line); continuation = ""
-                if continuation: logical.append(continuation)
-                for line in logical:
-                    include = re.match(r"^\s*(?:-r|--requirement)\s+(.+)$", line)
-                    if include:
-                        target = (req_file.parent / include.group(1).strip()).resolve()
-                        try: target.relative_to(root.resolve())
-                        except ValueError:
-                            warnings.append(f"Rejected requirements include outside project root: {include.group(1).strip()}"); continue
-                        if target.is_file():
-                            for included_line in read_text(target).splitlines():
-                                dep = _parse_req_line(included_line, str(target.relative_to(root)))
-                                if dep:
-                                    dep.direct = True; deps.append(dep); edges.append(Edge(root_id, dep.id))
-                        else: warnings.append(f"Requirements include not found: {include.group(1).strip()}")
+                        continuation += line.rstrip()[:-1] + " "
                         continue
-                    dep = _parse_req_line(line, str(req_file.relative_to(root)))
+                    logical.append(continuation + line)
+                    continuation = ""
+                if continuation:
+                    logical.append(continuation)
+
+                for line in logical:
+                    include = re.match(r"^\s*(?:-r|--requirement)(?:=|\s+)(.+?)\s*$", line)
+                    if include:
+                        include_value = include.group(1).strip()
+                        if " #" in include_value:
+                            include_value = include_value.split(" #", 1)[0].strip()
+                        include_value = include_value.strip("\'\\\"")
+                        if not include_value:
+                            warnings.append(f"Empty requirements include in {relative_name}")
+                            continue
+                        collect_requirements(resolved.parent / include_value, depth + 1)
+                        continue
+                    dep = _parse_req_line(line, relative_name)
                     if dep:
                         dep.direct = True
-                        spec, dev = direct.get(dep.name, (dep.specifier, "dev" in req_file.name))
-                        dep.specifier = spec or dep.specifier; dep.dev = dev
-                        deps.append(dep); edges.append(Edge(root_id, dep.id, "dev" if dep.dev else "runtime"))
-                files.append(str(req_file.relative_to(root)))
+                        spec, dev = direct.get(dep.name, (dep.specifier, "dev" in resolved.name))
+                        dep.specifier = spec or dep.specifier
+                        dep.dev = dev
+                        deps.append(dep)
+                active.remove(resolved)
+
+            for req_file in sorted(req_files):
+                collect_requirements(req_file)
+
+            unique_dependencies: dict[str, Dependency] = {}
+            for dep in deps:
+                if dep.id in unique_dependencies:
+                    warnings.append(f"Duplicate requirement {dep.name} from {dep.dependency_path} was collapsed.")
+                    continue
+                unique_dependencies[dep.id] = dep
+            deps = list(unique_dependencies.values())
+            for dep in deps:
+                edges.append(Edge(root_id, dep.id, "dev" if dep.dev else "runtime"))
             if pyproject and not req_files:
                 for name, (spec, dev) in direct.items():
                     deps.append(Dependency("PyPI", name, "unknown", source="pypi.org", direct=True,

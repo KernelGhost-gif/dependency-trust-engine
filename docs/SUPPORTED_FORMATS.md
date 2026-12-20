@@ -18,7 +18,7 @@ The reader handles Yarn Classic selector blocks and common Berry selector/resolu
 
 ## Python
 
-Poetry `poetry.lock` TOML package tables and dependency tables are parsed and joined to direct declarations in `pyproject.toml`. PEP 621 dependency strings and common Poetry dependency groups are supported. Without Poetry lock data, `requirements*.txt` and `pyproject.toml` declarations are direct-only. Requirements parsing supports common pins/ranges, direct references, hashes, continuations, and one-level local `-r` includes. It does not run pip's resolver or evaluate environment markers against multiple target platforms.
+Poetry `poetry.lock` TOML package tables and dependency tables are parsed and joined to direct declarations in `pyproject.toml`. PEP 621 dependency strings and common Poetry dependency groups are supported. Without Poetry lock data, `requirements*.txt` and `pyproject.toml` declarations are direct-only. Requirements parsing supports common pins/ranges, direct references, hashes, continuations, and recursive local `-r` / `--requirement` includes. Include paths are confined to the project root; cycles are detected; nesting is capped at eight levels and traversal at 128 files. Exact duplicate resolved declarations are collapsed with a warning. It does not run pip's resolver or evaluate environment markers against multiple target platforms.
 
 ## Version matching
 

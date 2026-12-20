@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 from ..models import Dependency, Edge, ParsedProject
-from .base import Adapter, parse_manifest, read_text
+from .base import Adapter, parse_manifest, read_project_text
 from .npm import _sri_valid
 
 
@@ -59,7 +59,7 @@ class PnpmAdapter:
         return (root / "pnpm-lock.yaml").is_file()
 
     def parse(self, root: Path) -> ParsedProject:
-        text = read_text(root / "pnpm-lock.yaml")
+        text = read_project_text(root, root / "pnpm-lock.yaml")
         sections = _yaml_sections(text)
         manifest = parse_manifest(root, "package.json")
         root_name = str(manifest.get("name") or root.name)

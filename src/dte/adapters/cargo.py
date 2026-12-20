@@ -4,7 +4,7 @@ import re
 import tomllib
 from pathlib import Path
 from ..models import Dependency, Edge, ParsedProject
-from .base import Adapter, read_text
+from .base import Adapter, read_project_text
 
 
 def _cargo_dep_ref(value: str):
@@ -23,11 +23,11 @@ class CargoAdapter:
 
     def parse(self, root: Path) -> ParsedProject:
         has_lock = (root / "Cargo.lock").is_file()
-        lock = tomllib.loads(read_text(root / "Cargo.lock")) if has_lock else {}
+        lock = tomllib.loads(read_project_text(root, root / "Cargo.lock")) if has_lock else {}
         manifest = {}
         for file in ("Cargo.toml",):
             if (root / file).is_file():
-                manifest = tomllib.loads(read_text(root / file)); break
+                manifest = tomllib.loads(read_project_text(root, root / file)); break
         root_pkg = manifest.get("package", {})
         root_name = root_pkg.get("name", root.name)
         root_version = str(root_pkg.get("version", ""))
