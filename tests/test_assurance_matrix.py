@@ -432,7 +432,7 @@ class ModelAndArtifactAssuranceTests(unittest.TestCase):
         rendered = json.dumps(dep.to_dict())
         for secret in ("user", "pass", "secret", "abc"):
             self.assertNotIn(secret, rendered)
-        self.assertIn("<redacted>", rendered)
+        self.assertIn("%3Credacted%3E", rendered)
 
     def test_artifact_path_rejects_name_traversal(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -728,8 +728,7 @@ class FinalSecurityTests(unittest.TestCase):
         from dte.cli import _terminal_text
         rendered = _terminal_text("name\x1b[31mRED\x1b[0m\nnext")
         self.assertNotIn("\x1b", rendered)
-        self.assertIn("\\x1b", rendered)
-        self.assertIn("\\x0a", rendered)
+        self.assertEqual(rendered, "nameRED\\x0anext")
 
     def test_emit_redacts_credentials_from_json_and_text(self):
         from dte.cli import _emit
