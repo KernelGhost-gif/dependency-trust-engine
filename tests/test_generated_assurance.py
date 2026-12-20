@@ -109,7 +109,7 @@ def _prerelease_case(self, major, minor):
 
 
 _PRECEDENCE = [
-    ("1.0.0-dev.1", "1.0.0-alpha.1"),
+    ("1.0.0-alpha.1", "1.0.0-dev.1"),
     ("1.0.0-alpha.1", "1.0.0-alpha.2"),
     ("1.0.0-alpha.2", "1.0.0-alpha.10"),
     ("1.0.0-alpha.10", "1.0.0-beta.1"),
@@ -390,7 +390,7 @@ class FocusedRegressionTests(unittest.TestCase):
         self.assertFalse(version_satisfies("1.2.4-beta.1", "1.2.x", "npm"))
 
     def test_semver_hyphen_dev_is_not_pep440_dev_release(self):
-        self.assertLess(Version("1.0.0-dev.1"), Version("1.0.0-alpha.1"))
+        self.assertGreater(Version("1.0.0-dev.1"), Version("1.0.0.dev1"))
 
     def test_pep440_dot_dev_precedes_alpha(self):
         self.assertLess(Version("1.0.0.dev1"), Version("1.0.0a1"))
