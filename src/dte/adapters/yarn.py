@@ -5,6 +5,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 from ..models import Dependency, Edge, ParsedProject
 from .base import Adapter, parse_manifest, read_project_text
+
+MAX_YARN_PACKAGES = 100_000
 from .npm import _sri_valid
 
 
@@ -73,6 +75,11 @@ class YarnAdapter:
                     current["deps"][key.strip().strip("'\"")] = val.strip().strip("'\"")
         if current: blocks.append(current)
         deps: list[Dependency] = []; edges: list[Edge] = []; warnings: list[str] = []
+        if len(blocks) > MAX_YARN_PACKAGES:
+            warnings.append(
+                f"Yarn package block count exceeds {MAX_YARN_PACKAGES}; remaining entries were skipped."
+            )
+            blocks = blocks[:MAX_YARN_PACKAGES]
         selector_index: dict[str, Dependency] = {}; by_name: dict[str, list[Dependency]] = {}
         for block in blocks:
             if not block["version"] or block["selectors"] == ["__metadata"]:

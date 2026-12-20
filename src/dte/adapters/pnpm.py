@@ -7,6 +7,8 @@ from ..models import Dependency, Edge, ParsedProject
 from .base import Adapter, parse_manifest, read_project_text
 from .npm import _sri_valid
 
+MAX_PNPM_PACKAGES = 100_000
+
 
 def _scalar(value: str) -> str:
     value = value.strip()
@@ -67,6 +69,11 @@ class PnpmAdapter:
         deps: list[Dependency] = []; edges: list[Edge] = []; warnings: list[str] = []
         root_id = f"root:{root_name}"
         package_entries = _entries(sections.get("packages", []), 2)
+        if len(package_entries) > MAX_PNPM_PACKAGES:
+            warnings.append(
+                f"pnpm package count exceeds {MAX_PNPM_PACKAGES}; remaining entries were skipped."
+            )
+            package_entries = package_entries[:MAX_PNPM_PACKAGES]
         by_key: dict[str, Dependency] = {}; by_name: dict[str, list[Dependency]] = {}
         for entry in package_entries:
             name, version = _split_pkg_key(entry["key"])
@@ -113,7 +120,13 @@ class PnpmAdapter:
                     if target:
                         edges.append(Edge(parent.id, target.id, kind))
         # pnpm v9 stores dependency edges in a separate snapshots section.
-        for entry in _entries(sections.get("snapshots", []), 2):
+        snapshot_entries = _entries(sections.get("snapshots", []), 2)
+        if len(snapshot_entries) > MAX_PNPM_PACKAGES:
+            warnings.append(
+                f"pnpm snapshot count exceeds {MAX_PNPM_PACKAGES}; remaining entries were skipped."
+            )
+            snapshot_entries = snapshot_entries[:MAX_PNPM_PACKAGES]
+        for entry in snapshot_entries:
             name, version = _split_pkg_key(entry["key"])
             parent = next((d for d in by_name.get(name, []) if d.version == version), None)
             if not parent: continue
@@ -130,6 +143,11 @@ class PnpmAdapter:
                     if target: edges.append(Edge(parent.id, target.id, kind))
         # Importers identify direct root dependencies in pnpm v6+.
         importer_entries = _entries(sections.get("importers", []), 2)
+        if len(importer_entries) > MAX_PNPM_PACKAGES:
+            warnings.append(
+                f"pnpm importer count exceeds {MAX_PNPM_PACKAGES}; remaining entries were skipped."
+            )
+            importer_entries = importer_entries[:MAX_PNPM_PACKAGES]
         root_importer = next((e for e in importer_entries if e["key"] in (".", "")), None)
         if root_importer:
             kind = "runtime"

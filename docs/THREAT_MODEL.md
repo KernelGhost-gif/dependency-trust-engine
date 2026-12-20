@@ -19,8 +19,8 @@ An attacker may modify a manifest/lockfile, introduce an unpinned Git dependency
 ## Controls
 
 1. **No package execution:** no package manager is invoked; no dependency is installed, built, imported, or executed; lifecycle scripts and setup hooks are not run.
-2. **Bounded file input:** individual project text inputs are capped at 16 MiB. Advisory and threat feeds are capped at 16 MiB. Intelligence responses are capped at 8 MiB and have request timeouts.
-3. **Conservative parsing:** standard-library JSON/TOML readers are used for those formats; pnpm/Yarn use narrow lockfile readers rather than general YAML object construction. Malformed inputs surface as adapter warnings/errors.
+2. **Bounded parsing:** individual project text inputs are capped at 16 MiB. Advisory and threat feeds are capped at 16 MiB. Intelligence responses are capped at 8 MiB and have request timeouts. Package-manager adapters cap parsed records at 100,000; the assembled scan caps dependencies at 100,000 and edges at 500,000.
+3. **Conservative parsing:** standard-library JSON/TOML readers are used for those formats; pnpm/Yarn use narrow lockfile readers rather than general YAML object construction. Cargo and Poetry version/source ambiguity is not resolved by choosing the first candidate. npm prerelease admission is evaluated per OR branch. Malformed inputs surface as adapter warnings/errors.
 4. **Project-root confinement:** dependency files are resolved before reading; symlinks that escape the selected project root and non-regular files are rejected. Requirements includes are root-confined, cycle-checked, and bounded by depth and file-count limits.
 5. **Artifact confinement:** artifact paths are derived from package identity, must resolve under the supplied artifact directory, and are opened without following a final symlink. Hashing is streamed and bounded.
 6. **Strict JSON:** duplicate object keys and NaN/Infinity constants are rejected for manifests, cache entries, and advisory data. OSV records and registry snapshots are shape-validated before use.
@@ -41,7 +41,7 @@ An attacker may modify a manifest/lockfile, introduce an unpinned Git dependency
 - The OSV API and operator feeds can be incomplete or incorrect. A clean scan means only that no finding was produced by currently enabled evidence sources and checks.
 - Registry maintainer comparisons are based on cached observations, not a verified history of account ownership. PyPI author fields are not a maintainer roster.
 - Cache data is not a signed trust root. Operators should protect cache directories and feed files according to local policy.
-- Denial-of-service via extremely large but within-limit inputs, extreme package counts, and platform-specific path edge cases remains a residual risk. Run untrusted scans under OS-level resource limits for high-assurance environments.
+- Denial-of-service via inputs that remain below configured byte and record ceilings, and platform-specific path edge cases, remains a residual risk. Run untrusted scans under OS-level resource limits for high-assurance environments.
 
 ## Operational guidance
 

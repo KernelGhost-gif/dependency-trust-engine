@@ -26,30 +26,30 @@ class Version:
         self.major, self.minor, self.patch = (
             int(match.group(i) or 0) for i in (2, 3, 4)
         )
-        tail = match.group(5) or ""
-        tail = tail.split("+", 1)[0]
-        suffix = tail.lstrip(".-").lower()
+        tail = (match.group(5) or "").split("+", 1)[0]
         self.phase = 0
         self.prerelease: tuple[tuple[int, object], ...] = ()
         self.post = 0
-        if suffix:
-            post = re.fullmatch(r"(?:post|rev|r)[.-]?(\d*)", suffix)
-            dev = re.fullmatch(r"dev[.-]?(\d*)", suffix)
-            if post:
-                self.phase = 1
-                self.post = int(post.group(1) or 0)
-            elif dev:
-                self.phase = -2
-                self.prerelease = ((0, int(dev.group(1) or 0)),)
-            else:
-                self.phase = -1
-                parts = re.findall(r"[0-9]+|[a-z]+", suffix)
-                if not parts:
-                    raise ValueError(f"unsupported version suffix: {value}")
-                self.prerelease = tuple(
-                    (0, int(part)) if part.isdigit() else (1, part)
-                    for part in parts
-                )
+        # Distinguish PEP 440 dot-delimited post/dev releases from SemVer
+        # hyphen prereleases (e.g. 1.0.0-dev.1 is a SemVer prerelease).
+        post = re.fullmatch(r"\.(?:post|rev|r)(\d*)", tail, re.IGNORECASE)
+        dev = re.fullmatch(r"\.dev(\d*)", tail, re.IGNORECASE)
+        if post:
+            self.phase = 1
+            self.post = int(post.group(1) or 0)
+        elif dev:
+            self.phase = -2
+            self.prerelease = ((0, int(dev.group(1) or 0)),)
+        elif tail:
+            self.phase = -1
+            suffix = tail.lstrip(".-").lower()
+            parts = re.findall(r"[0-9]+|[a-z]+", suffix)
+            if not parts:
+                raise ValueError(f"unsupported version suffix: {value}")
+            self.prerelease = tuple(
+                (0, int(part)) if part.isdigit() else (1, part)
+                for part in parts
+            )
 
     def _key(self):
         return (
@@ -88,11 +88,16 @@ def _compare(version: str, op: str, target: str) -> bool:
     }[op]
 
 
-def _upper_for_caret(base: Version) -> Version:
+def _upper_for_caret(base: Version, source: str = "") -> Version:
+    precision = len(source.split("+", 1)[0].split("-", 1)[0].split(".")) if source else 3
     if base.major:
         return Version(f"{base.major + 1}.0.0")
+    if precision == 1:
+        return Version("1.0.0")
     if base.minor:
         return Version(f"0.{base.minor + 1}.0")
+    if precision == 2:
+        return Version("0.1.0")
     return Version(f"0.0.{base.patch + 1}")
 
 
@@ -135,7 +140,10 @@ def _partial_wildcard_matches(version: str, spec: str) -> bool | None:
 
 
 def _comparison_set_matches(version: str, expression: str) -> bool:
-    tokens = [x for x in re.split(r"\s*,\s*|\s+", expression.strip()) if x]
+    tokens = re.findall(
+        r"(?:===|==|!=|>=|<=|>|<|=)\s*[^,\s]+|[^,\s]+",
+        expression.strip(),
+    )
     if not tokens:
         return False
     for token in tokens:
@@ -189,7 +197,9 @@ def _alternative_matches(version: str, alt: str, ecosystem: str) -> bool:
         try:
             base = Version(base_text)
             current = Version(version)
-            upper = _upper_for_caret(base) if operator == "^" else _upper_for_tilde(base_text, operator)
+            if operator == "~=" and len(base_text.split("-", 1)[0].split(".")) < 2:
+                return False
+            upper = _upper_for_caret(base, base_text) if operator == "^" else _upper_for_tilde(base_text, operator)
             return current >= base and current < upper
         except ValueError:
             return False
@@ -203,13 +213,44 @@ def _alternative_matches(version: str, alt: str, ecosystem: str) -> bool:
     return _compare(version, "==", alt)
 
 
+def _npm_prerelease_allowed(version: str, specifier: str) -> bool:
+    """SemVer excludes prereleases unless a comparator names that release tuple."""
+    try:
+        current = Version(version)
+    except (ValueError, TypeError):
+        return False
+    if current.phase >= 0:
+        return True
+    candidates = re.findall(
+        r"(?<![A-Za-z0-9])v?(\d+\.\d+\.\d+-[0-9A-Za-z.-]+)",
+        specifier,
+    )
+    for candidate in candidates:
+        try:
+            reference = Version(candidate)
+        except ValueError:
+            continue
+        if (
+            reference.phase < 0
+            and (reference.epoch, reference.major, reference.minor, reference.patch)
+            == (current.epoch, current.major, current.minor, current.patch)
+        ):
+            return True
+    return False
+
+
 def version_satisfies(version: str, specifier: str, ecosystem: str = "npm") -> bool:
-    """Evaluate common npm semver and Python/Cargo comparator forms."""
+    """Evaluate the documented conservative npm, PyPI and Cargo range subset."""
     spec = (specifier or "*").strip()
     if not spec:
         return True
     alternatives = [part.strip() for part in re.split(r"\s*\|\|\s*", spec)]
-    return any(_alternative_matches(version, alt, ecosystem) for alt in alternatives)
+    for alternative in alternatives:
+        if ecosystem.lower() == "npm" and not _npm_prerelease_allowed(version, alternative):
+            continue
+        if _alternative_matches(version, alternative, ecosystem):
+            return True
+    return False
 
 
 def osv_range_matches(version: str, affected: dict, ecosystem: str) -> bool:

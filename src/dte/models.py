@@ -14,6 +14,7 @@ _SECRET_QUERY_KEYS = {
     "x_amz_security_token", "x_goog_credential", "x_goog_signature",
     "private_token", "deploy_token", "auth_token", "client_secret",
     "client_assertion", "session", "session_id", "sessionid", "jwt",
+    "oauth_token", "refresh_token", "id_token", "passwd",
 }
 
 

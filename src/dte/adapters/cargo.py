@@ -7,6 +7,9 @@ from ..models import Dependency, Edge, ParsedProject
 from .base import Adapter, read_project_text
 
 
+MAX_CARGO_PACKAGES = 100_000
+
+
 def _cargo_dep_ref(value: str):
     # Cargo.lock's dependency strings: name version (source), with optional `(*)`.
     value = value.strip().removesuffix(" (*)")
@@ -34,6 +37,12 @@ class CargoAdapter:
         packages = lock.get("package", [])
         if not isinstance(packages, list):
             raise ValueError("Cargo.lock package section must be an array")
+        warnings: list[str] = []
+        if len(packages) > MAX_CARGO_PACKAGES:
+            warnings.append(
+                f"Cargo.lock package count exceeds {MAX_CARGO_PACKAGES}; remaining entries were skipped."
+            )
+            packages = packages[:MAX_CARGO_PACKAGES]
         deps: list[Dependency] = []
         index: dict[tuple[str, str, str], Dependency] = {}
         by_name: dict[str, list[Dependency]] = {}
@@ -47,11 +56,25 @@ class CargoAdapter:
                 if re.fullmatch(r"[0-9a-fA-F]{40,64}", candidate):
                     git_commit = candidate.lower()
             checksum = str(p.get("checksum", ""))
+            package_key = (str(p["name"]), str(p["version"]), source)
+            if package_key in index:
+                previous = index[package_key]
+                if previous.checksum != checksum:
+                    warnings.append(
+                        f"Conflicting duplicate Cargo.lock package {p['name']}@{p['version']} "
+                        f"from {source}; the later record was ignored."
+                    )
+                else:
+                    warnings.append(
+                        f"Duplicate Cargo.lock package {p['name']}@{p['version']} from {source} was collapsed."
+                    )
+                continue
             dep = Dependency("cargo", str(p["name"]), str(p["version"]), source=source,
                              registry="crates.io" if source.startswith("registry+") else source,
                              checksum=checksum, git_commit=git_commit,
                              dependency_path="Cargo.lock")
-            deps.append(dep); index[(dep.name, dep.version, source)] = dep
+            deps.append(dep)
+            index[package_key] = dep
             by_name.setdefault(dep.name, []).append(dep)
         edges: list[Edge] = []
         root_id = f"root:{root_name}"
@@ -61,10 +84,18 @@ class CargoAdapter:
                 continue
             for raw in p.get("dependencies", []) or []:
                 name, version, target_source = _cargo_dep_ref(str(raw))
-                candidates = by_name.get(name, [])
-                candidate = next((x for x in candidates if (not version or x.version == version) and (not target_source or x.source == target_source)), None)
-                if candidate:
-                    edges.append(Edge(parent.id, candidate.id))
+                candidates = [
+                    candidate for candidate in by_name.get(name, [])
+                    if (not version or candidate.version == version)
+                    and (not target_source or candidate.source == target_source)
+                ]
+                if len(candidates) == 1:
+                    edges.append(Edge(parent.id, candidates[0].id))
+                elif len(candidates) > 1:
+                    warnings.append(
+                        f"Ambiguous Cargo.lock edge {parent.name}@{parent.version} -> "
+                        f"{name} {version}; multiple sources match and no edge was guessed."
+                    )
         direct_declarations: dict[str, dict] = {}
         for section, kind in (("dependencies", "runtime"), ("dev-dependencies", "dev"), ("build-dependencies", "build")):
             for alias, value in (manifest.get(section) or {}).items():
@@ -92,10 +123,23 @@ class CargoAdapter:
             package_name = declaration["package"]
             candidates = by_name.get(package_name, []) or by_name.get(alias, [])
             spec = declaration["version"]
-            candidate = next((d for d in candidates if not spec or spec == "*" or _cargo_match(d.version, spec)), None)
-            if candidate:
-                candidate.direct = True; candidate.specifier = spec
-                edges.append(Edge(root_id, candidate.id, declaration["kind"]))
+            matching = [
+                candidate for candidate in candidates
+                if not spec or spec == "*" or _cargo_match(candidate.version, spec)
+            ]
+            if len(matching) == 1:
+                matching[0].direct = True
+                matching[0].specifier = spec
+                edges.append(Edge(root_id, matching[0].id, declaration["kind"]))
+            elif len(matching) > 1:
+                warnings.append(
+                    f"Ambiguous direct Cargo dependency {alias} ({spec}); "
+                    "multiple lock entries match and no edge was guessed."
+                )
+            elif has_lock:
+                warnings.append(
+                    f"No Cargo.lock package matched direct dependency {alias} ({spec})."
+                )
             elif not has_lock:
                 git_url = declaration["git"]
                 rev = declaration["rev"]
@@ -107,7 +151,6 @@ class CargoAdapter:
                                  dependency_path="Cargo.toml", metadata={"alias": alias, "dependency_kind": declaration["kind"]})
                 deps.append(dep); by_name.setdefault(package_name, []).append(dep)
                 edges.append(Edge(root_id, dep.id, declaration["kind"]))
-        warnings = []
         if not has_lock:
             warnings.append("Cargo.toml parsed without Cargo.lock; only direct declarations are known and resolved versions are unpinned.")
         if not (root / "Cargo.toml").is_file():

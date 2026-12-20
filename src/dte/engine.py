@@ -19,6 +19,11 @@ from .models import Dependency, Edge, Evidence, ParsedProject, ScanResult, redac
 from .adapters import DEFAULT_ADAPTERS
 from .versioning import version_satisfies
 
+MAX_TOTAL_DEPENDENCIES = 100_000
+MAX_TOTAL_EDGES = 500_000
+MAX_GRAPH_DEPTH = 100_000
+
+
 TRUST_POINTS = {
     "malicious_intel": 70,
     "integrity_mismatch": 75,
@@ -134,7 +139,12 @@ def _validate_edges(root_name: str, dependencies: list[Dependency], edges: list[
     known = {dep.id for dep in dependencies}
     seen: set[tuple[str, str, str]] = set()
     valid: list[Edge] = []
-    for edge in edges:
+    for edge_index, edge in enumerate(edges):
+        if edge_index >= MAX_TOTAL_EDGES:
+            warnings.append(
+                f"Dependency graph edge count exceeds {MAX_TOTAL_EDGES}; remaining edges were skipped."
+            )
+            break
         if edge.target not in known:
             warnings.append(f"Dropped dependency edge with unknown target: {edge.target}")
             continue
@@ -163,8 +173,11 @@ def _compute_depths(root_name: str, dependencies: list[Dependency], edges: list[
         current = queue.popleft()
         for target in adjacency.get(current, []):
             next_depth = depths[current] + 1
+            if next_depth > MAX_GRAPH_DEPTH:
+                continue
             if target not in depths or next_depth < depths[target]:
-                depths[target] = next_depth; queue.append(target)
+                depths[target] = next_depth
+                queue.append(target)
     for dep in dependencies:
         dep.depth = depths.get(dep.id, -1)
         dep.direct = dep.direct or dep.depth == 1
@@ -331,14 +344,43 @@ def scan_project(root: Path | str = ".", *, online: bool = False, cache_dir: Pat
             warnings.append(f"Adapter {adapter.name} could not parse its input safely: {exc}")
     if not parsed:
         raise ValueError("all detected dependency files were malformed; see warnings: " + "; ".join(warnings))
-    dependencies: list[Dependency] = []; edges: list[Edge] = []; root_names = []
+    dependencies: list[Dependency] = []
+    edges: list[Edge] = []
+    root_names = []
     seen: set[str] = set()
+    dependency_limit_reported = False
+    edge_limit_reported = False
     for project in parsed:
         root_names.append(project.root_name)
+        warnings.extend(project.warnings)
         for dep in project.dependencies:
-            if dep.id not in seen:
-                dependencies.append(dep); seen.add(dep.id)
-        edges.extend(project.edges); warnings.extend(project.warnings)
+            if dep.id in seen:
+                continue
+            if len(dependencies) >= MAX_TOTAL_DEPENDENCIES:
+                if not dependency_limit_reported:
+                    warnings.append(
+                        f"Resolved dependency count exceeds {MAX_TOTAL_DEPENDENCIES}; "
+                        "remaining adapter entries were skipped."
+                    )
+                    dependency_limit_reported = True
+                break
+            dependencies.append(dep)
+            seen.add(dep.id)
+        if len(edges) < MAX_TOTAL_EDGES:
+            remaining_edges = MAX_TOTAL_EDGES - len(edges)
+            edges.extend(project.edges[:remaining_edges])
+            if len(project.edges) > remaining_edges and not edge_limit_reported:
+                warnings.append(
+                    f"Dependency graph edge count exceeds {MAX_TOTAL_EDGES}; "
+                    "remaining adapter edges were skipped."
+                )
+                edge_limit_reported = True
+        elif project.edges and not edge_limit_reported:
+            warnings.append(
+                f"Dependency graph edge count exceeds {MAX_TOTAL_EDGES}; "
+                "remaining adapter edges were skipped."
+            )
+            edge_limit_reported = True
     root_name = root_names[0] if len(root_names) == 1 else project_root.name
     if len(root_names) > 1:
         root_id = f"root:{root_name}"

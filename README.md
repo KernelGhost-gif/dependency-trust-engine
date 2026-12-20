@@ -186,7 +186,7 @@ PYTHONPATH=src python -m dte scan fixtures/benign --format json
 PYTHONPATH=src python -m dte scan fixtures/synthetic-risk --advisories fixtures/synthetic-risk/osv.json
 ```
 
-The tests include 117 generated version/OSV range and precedence vectors plus targeted policy, cache, URL-redaction, registry, artifact-symlink, PURL, CycloneDX, SARIF, CLI, and cross-release diff regressions. They also cover benign and synthetic-risk projects, direct/transitive relationships, npm/pnpm/Yarn/Cargo/Poetry parsing, artifact hash mismatches, offline network isolation, false-positive controls, malformed inputs, and a 10,000-node graph traversal. See [Assurance Matrix](docs/ASSURANCE.md). CI runs on Python 3.11–3.13 without installing target-project dependencies.
+The assurance suite adds 1,281 generated, separately named boundary cases and 22 focused parser, prerelease, graph-resolution, and resource-cap regressions. Generated cases span version ranges, OSV intervals, precedence, PURLs, URL redaction, cache namespaces, policy thresholds, artifact traversal, and digest verification. Existing tests also cover benign and synthetic-risk projects, direct/transitive relationships, all supported package-manager parsers, offline network isolation, malformed inputs, and a 10,000-node graph traversal. See [Assurance Matrix](docs/ASSURANCE.md). CI runs on Python 3.11–3.13 without installing target-project dependencies.
 
 ## License
 

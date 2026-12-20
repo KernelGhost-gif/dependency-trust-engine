@@ -3,7 +3,7 @@
 ## Pipeline
 
 1. **Discovery** selects known adapters from files at the project root. If multiple JS lockfiles exist, the precedence is pnpm, npm, then Yarn to avoid merging competing resolutions.
-2. **Parsing** converts the selected lockfile/manifest into `Dependency` nodes and `Edge` relationships. Each adapter is read-only and receives a `Path`; it cannot invoke a package manager through the adapter contract.
+2. **Parsing** converts the selected lockfile/manifest into `Dependency` nodes and `Edge` relationships. Adapter record ceilings and whole-scan dependency/edge ceilings bound work; Poetry and Cargo ambiguities are surfaced rather than guessed. Each adapter is read-only and receives a `Path`; it cannot invoke a package manager through the adapter contract.
 3. **Graph assembly** merges package identities, normalizes each ecosystem's root to one synthetic root, then runs a breadth-first traversal to assign depth and direct/transitive status. Unreachable lock entries are marked as such rather than silently classified as direct.
 4. **Evidence checks** inspect integrity field shape, supplied local artifact bytes, Git pinning, registry identity, package lifecycle-script declarations, and direct declarations without resolved versions.
 5. **Intelligence enrichment** matches offline OSV records and (only in online mode) sends deduplicated batches of exact package/version queries to OSV. Optional registry intelligence is a separate flag.
@@ -14,7 +14,7 @@
 
 - `models.py`: dependency, edge, evidence, advisory, parsed-project, and scan models.
 - `adapters/`: Cargo, npm, pnpm, Yarn, and Python parsers. `register_adapter` supports explicit in-process extension.
-- `versioning.py`: conservative SemVer/PEP 440-like comparison primitives and OSV event-boundary matching.
+- `versioning.py`: conservative SemVer/PEP 440-like comparison primitives, OR-branch-aware npm prerelease admission, partial Cargo caret handling, and OSV event-boundary matching.
 - `advisories.py`: OSV/offline feed loading, registry metadata, request validation, and threat-feed matching.
 - `cache.py`: namespaced JSON cache with expiry and atomic writes.
 - `engine.py`: graph construction, evidence generation, artifact hashing, diffing, and risk scores.

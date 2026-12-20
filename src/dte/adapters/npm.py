@@ -7,6 +7,8 @@ from ..models import Dependency, Edge, ParsedProject
 from .base import Adapter, parse_manifest, read_project_text, strict_json_loads
 
 DEFAULT_REGISTRY = "https://registry.npmjs.org/"
+MAX_LOCK_PACKAGES = 100_000
+MAX_LOCK_V1_ENTRIES = 100_000
 
 
 def _registry_from_url(url: str) -> str:
@@ -89,7 +91,10 @@ class NpmAdapter:
         packages = lock.get("packages")
         if isinstance(packages, dict):
             path_to_dep: dict[str, Dependency] = {}
-            for path, item in packages.items():
+            for package_index, (path, item) in enumerate(packages.items()):
+                if package_index >= MAX_LOCK_PACKAGES:
+                    warnings.append(f"npm lockfile package count exceeds {MAX_LOCK_PACKAGES}; remaining entries were skipped.")
+                    break
                 if not path or not isinstance(item, dict):
                     continue
                 name = str(item.get("name") or _node_name(str(path)))
@@ -114,20 +119,29 @@ class NpmAdapter:
                     warnings.append(f"Malformed npm integrity field for {name}@{version}.")
                 if resolved and registry and registry != DEFAULT_REGISTRY:
                     dep.metadata["non_default_registry"] = True
-            for path, item in packages.items():
+            for package_index, (path, item) in enumerate(packages.items()):
+                if package_index >= MAX_LOCK_PACKAGES:
+                    break
                 if not path or not isinstance(item, dict):
                     continue
                 parent = path_to_dep.get(str(path))
                 if not parent:
                     continue
                 for kind, key in (("runtime", "dependencies"), ("optional", "optionalDependencies"), ("dev", "devDependencies"), ("peer", "peerDependencies")):
-                    for dep_name in (item.get(key) or {}):
+                    declarations = item.get(key) or {}
+                    if not isinstance(declarations, dict):
+                        warnings.append(f"Invalid npm {key} map for lockfile entry {path}; it was ignored.")
+                        continue
+                    for dep_name in declarations:
                         target = _find_npm_target(str(path), str(dep_name), path_to_dep)
                         if target:
                             edges.append(Edge(parent.id, target.id, kind))
             root_lock = packages.get("", {}) if isinstance(packages.get(""), dict) else {}
             for kind, key in (("runtime", "dependencies"), ("optional", "optionalDependencies"), ("dev", "devDependencies"), ("peer", "peerDependencies")):
                 declarations = manifest.get(key) or root_lock.get(key) or lock.get(key) or {}
+                if not isinstance(declarations, dict):
+                    warnings.append(f"Invalid root npm {key} map; it was ignored.")
+                    continue
                 for dep_name in declarations:
                     target = _find_npm_target("", str(dep_name), path_to_dep)
                     if target:
@@ -147,8 +161,8 @@ class NpmAdapter:
                     if not isinstance(item, dict):
                         continue
                     visited_entries += 1
-                    if visited_entries > 500000:
-                        warnings.append("npm v1 dependency count exceeded 500000 entries; remaining entries were skipped.")
+                    if visited_entries > MAX_LOCK_V1_ENTRIES:
+                        warnings.append(f"npm v1 dependency count exceeded {MAX_LOCK_V1_ENTRIES} entries; remaining entries were skipped.")
                         stack.clear(); break
                     version = str(item.get("version") or "unknown")
                     resolved = str(item.get("resolved") or "")
